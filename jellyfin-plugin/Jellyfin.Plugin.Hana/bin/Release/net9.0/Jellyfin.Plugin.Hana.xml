@@ -1,0 +1,149 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Jellyfin.Plugin.Hana</name>
+    </assembly>
+    <members>
+        <member name="T:Jellyfin.Plugin.Hana.Configuration.PluginConfiguration">
+            <summary>
+            Plugin configuration: how to reach the scraper service.
+            </summary>
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.Configuration.PluginConfiguration.ScraperBaseUrl">
+            <summary>
+            Base URL of the Hana API (no trailing slash).
+            </summary>
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.Configuration.PluginConfiguration.TimeoutSeconds">
+            <summary>
+            HTTP timeout in seconds for scraper calls.
+            </summary>
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.Configuration.PluginConfiguration.ScrapeOnDemand">
+            <summary>
+            When the scraper has no record yet, ask it to scrape the id on demand.
+            Slow (multi-provider) but makes the plugin self-sufficient.
+            </summary>
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.HanaImageProvider">
+            <summary>Supplies poster and backdrop images from the scraper API.</summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaImageProvider.#ctor(System.Net.Http.IHttpClientFactory,Microsoft.Extensions.Logging.ILogger{Jellyfin.Plugin.Hana.HanaImageProvider})">
+            <summary>Supplies poster and backdrop images from the scraper API.</summary>
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.HanaImageProvider.Name">
+            <inheritdoc />
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.HanaImageProvider.Order">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaImageProvider.Supports(MediaBrowser.Controller.Entities.BaseItem)">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaImageProvider.GetSupportedImages(MediaBrowser.Controller.Entities.BaseItem)">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaImageProvider.GetImages(MediaBrowser.Controller.Entities.BaseItem,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaImageProvider.GetImageResponse(System.String,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.HanaMetadataProvider">
+            <summary>Looks up movie metadata in the scraper's REST API.</summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaMetadataProvider.#ctor(System.Net.Http.IHttpClientFactory,Microsoft.Extensions.Logging.ILogger{Jellyfin.Plugin.Hana.HanaMetadataProvider})">
+            <summary>Looks up movie metadata in the scraper's REST API.</summary>
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.HanaMetadataProvider.Name">
+            <inheritdoc />
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.HanaMetadataProvider.Order">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaMetadataProvider.ExtractId(MediaBrowser.Controller.Entities.BaseItem)">
+            <summary>Gets the stored or filename-derived release ID.</summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaMetadataProvider.GetMetadata(MediaBrowser.Controller.Providers.MovieInfo,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaMetadataProvider.GetSearchResults(MediaBrowser.Controller.Providers.MovieInfo,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.HanaMetadataProvider.GetImageResponse(System.String,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.Plugin">
+            <summary>
+            Main plugin entry. Registers the metadata + image provider that talks to
+            the Hana REST API.
+            </summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.Plugin.#ctor(MediaBrowser.Common.Configuration.IApplicationPaths,MediaBrowser.Model.Serialization.IXmlSerializer)">
+            <summary>
+            Initializes a new instance of the <see cref="T:Jellyfin.Plugin.Hana.Plugin"/> class.
+            </summary>
+            <param name="applicationPaths">Instance of the <see cref="T:MediaBrowser.Common.Configuration.IApplicationPaths"/> interface.</param>
+            <param name="xmlSerializer">Instance of the <see cref="T:MediaBrowser.Model.Serialization.IXmlSerializer"/> interface.</param>
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.Plugin.Name">
+            <inheritdoc />
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.Plugin.Id">
+            <inheritdoc />
+        </member>
+        <member name="P:Jellyfin.Plugin.Hana.Plugin.Instance">
+            <summary>
+            Gets the current plugin instance.
+            </summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.Plugin.GetPages">
+            <inheritdoc />
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.ScraperClient">
+            <summary>
+            Minimal typed client for the Hana REST API (v1).
+            </summary>
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.ScraperClient.Release">
+            <summary>
+            A release as returned by <c>GET /v1/releases/{id}</c>.
+            </summary>
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.ScraperClient.Genre">
+            <summary>
+            A genre tag with its translation.
+            </summary>
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.ScraperClient.Person">
+            <summary>
+            A person (actor / director) on a release.
+            </summary>
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.ScraperClient.Image">
+            <summary>
+            An image (poster / banner) for a release.
+            </summary>
+        </member>
+        <member name="T:Jellyfin.Plugin.Hana.ScraperClient.SearchHit">
+            <summary>
+            A search hit from <c>GET /v1/search</c>.
+            </summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.ScraperClient.GetReleaseAsync(System.Net.Http.HttpClient,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Fetch a release by canonical id. Returns null on 404/transport error.
+            </summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.ScraperClient.SearchAsync(System.Net.Http.HttpClient,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Search the scraper's stored library. Returns an empty list on error.
+            </summary>
+        </member>
+        <member name="M:Jellyfin.Plugin.Hana.ScraperClient.ScrapeAsync(System.Net.Http.HttpClient,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Ask the scraper to (re)scrape an id on demand. Returns true on 200.
+            </summary>
+        </member>
+    </members>
+</doc>

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        .jav-scrap-row { margin-bottom: 1.5em; }
+        label { display: inline-block; min-width: 18em; vertical-align: top; padding-top: 0.4em; }
+        input[type="text"], input[type="number"] { width: 20em; }
+        .hint { color: #888; font-size: 0.9em; }
+    </style>
+</head>
+<body>
+    <div id="HanaConfigPage" data-role="page" class="page type-interior pluginConfigurationPage">
+        <div class="page-content-container">
+            <div class="verticalList">
+                <h1 data-localize="HeaderPlugins">Plugins</h1>
+                <div id="HanaConfig" data-plugin-name="Hana">
+                    <div class="verticalSection">
+                        <h2 class="sectionTitle">Hana</h2>
+                        <div class="verticalList">
+                            <div class="jav-scrap-row">
+                                <label for="ScraperBaseUrl">Scraper base URL</label>
+                                <input is="emby-input" type="text" id="ScraperBaseUrl" label="Scraper base URL" />
+                                <div class="hint">e.g. http://192.168.1.1:8090 — the Hana API.</div>
+                            </div>
+                            <div class="jav-scrap-row">
+                                <label for="TimeoutSeconds">Timeout (seconds)</label>
+                                <input is="emby-input" type="number" id="TimeoutSeconds" min="5" max="600" />
+                            </div>
+                            <div class="jav-scrap-row">
+                                <label for="ScrapeOnDemand">Scrape on demand</label>
+                                <input is="emby-checkbox" type="checkbox" id="ScrapeOnDemand" />
+                                <div class="hint">Ask the scraper to fetch unknown ids when Jellyfin requests metadata. Slower, but keeps the library complete.</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <script type="text/javascript">
+            (function () {
+                Dashboard.onPageReady(function () {
+                    var pluginId = "3c1b7a2e-9d4f-4c6a-8b3e-1f5d2a9c7e01";
+
+                    Dashboard.loadPluginConfiguration(pluginId, function (config) {
+                        document.querySelector("#ScraperBaseUrl").value = config.ScraperBaseUrl || "";
+                        document.querySelector("#TimeoutSeconds").value = config.TimeoutSeconds || 30;
+                        document.querySelector("#ScrapeOnDemand").checked = !!config.ScrapeOnDemand;
+                    });
+
+                    document.querySelector("#HanaConfig").addEventListener("submit", function (e) {
+                        e.preventDefault();
+                        Dashboard.submitPluginConfiguration(pluginId, {
+                            ScraperBaseUrl: document.querySelector("#ScraperBaseUrl").value.trim().replace(/\/+$/, ""),
+                            TimeoutSeconds: parseInt(document.querySelector("#TimeoutSeconds").value, 10) || 30,
+                            ScrapeOnDemand: document.querySelector("#ScrapeOnDemand").checked
+                        });
+                    });
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

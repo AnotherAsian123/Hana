@@ -1,0 +1,15 @@
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\bin\Release\net9.0\Jellyfin.Plugin.Hana.deps.json
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\bin\Release\net9.0\Jellyfin.Plugin.Hana.dll
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\bin\Release\net9.0\Jellyfin.Plugin.Hana.pdb
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\bin\Release\net9.0\Jellyfin.Plugin.Hana.xml
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.csproj.AssemblyReference.cache
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.AssemblyInfoInputs.cache
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.AssemblyInfo.cs
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.csproj.CoreCompileInputs.cache
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.dll
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\refint\Jellyfin.Plugin.Hana.dll
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.xml
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.Plugin.Hana.pdb
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\ref\Jellyfin.Plugin.Hana.dll
+C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\obj\Release\net9.0\Jellyfin.DF0DAADB.Up2Date
