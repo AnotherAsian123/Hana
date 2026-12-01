@@ -1,0 +1,28 @@
+# Run the scraper. On Unraid you can skip this file entirely and use the XML
+# template instead; it's provided for docker-compose users.
+services:
+  jav-scraper:
+    build: .
+    image: jav-scraper:latest
+    container_name: jav-scraper
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      # Point at your Gluetun container (by container name on the same
+      # network, or by IP).
+      - JAVSCRAPER_PROXY=http://gluetun:8892
+      # LocalAI (OpenAI-compatible) for translation. Adjust host/port to your
+      # LocalAI setup; host.docker.internal reaches the Unraid host.
+      - JAVSCRAPER_LLM_URL=http://host.docker.internal:8080/v1
+      - JAVSCRAPER_LLM_MODEL=qwen2.5
+    volumes:
+      # Posters: shared with Jellyfin so the plugin can hand over local paths
+      - /mnt/user/JAV:/mnt/user/JAV
+      # SQLite DB + config
+      - /mnt/user/appdata/jav-scraper:/mnt/user/appdata/jav-scraper
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

@@ -1,0 +1,44 @@
+# JAV Metadata Scraper configuration
+# Every key is optional; these are the defaults. Override any value with the
+# matching JAVSCRAPER_* environment variable for container use.
+
+net:
+  proxy: http://gluetun:8892          # Gluetun HTTP proxy (VPN)
+  timeout: 30
+  min_interval: 1.5                   # per-domain minimum spacing (seconds)
+  jitter: 0.5
+  max_retries: 2
+
+browser:
+  enabled: true
+  headless: true
+  settle: 2.5
+
+translate:
+  enabled: true
+  genre_dict: genre_dict.json
+  llm_base_url: http://localhost:8080/v1   # LocalAI (OpenAI-compatible)
+  llm_api_key: not-needed
+  llm_model: qwen2.5
+  llm_timeout: 60
+  target_lang: en
+
+images:
+  dir: /mnt/user/JAV/posters          # share this volume with Jellyfin
+  kinds: [poster, banner]
+  dedupe: true
+
+storage:
+  sqlite_path: /mnt/user/appdata/jav-scraper/javscraper.db
+  wal: true
+
+providers:
+  # order = merge priority (first non-empty field wins; union is kept)
+  enabled: [javbus, fanza, javfree, theporndb]
+  use_browser: true                   # allow escalation to the Playwright tier
+
+api:
+  host: 0.0.0.0
+  port: 8090
+  # base URL the Jellyfin plugin uses to fetch poster/banner files
+  images_url_base: http://192.168.1.1:8090/images
