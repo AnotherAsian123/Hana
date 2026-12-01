@@ -80,7 +80,7 @@ async def resolve_id(raw: str = Query(..., description="raw id or filename text"
     try:
         cid = normalize(found)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc))
     release = _scraper().db.get_release(cid.value)
     return {
         "raw": raw,

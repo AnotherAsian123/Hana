@@ -12,8 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Callable, Optional
 
-from .antibot import Fetcher
-from .models import CanonicalId, ProviderResult, RawRecord, Verdict
+from ..antibot import Fetcher
+from ..models import CanonicalId, ProviderResult, RawRecord, Verdict
 
 log = logging.getLogger("javscraper.provider")
 

@@ -58,6 +58,7 @@ config.yaml            all settings (every key optional)
 genre_dict.json        JP→EN genre/label dictionary (extend freely)
 requirements.txt       Python dependencies
 Dockerfile             python:3.12-slim + Playwright Chromium + CJK fonts
+.github/workflows/     CI: tests + publish image to ghcr.io on push to main
 entrypoint.sh          PUID/PGID + gosu privilege drop
 docker-compose.yml     compose alternative to the Unraid template
 ```
@@ -79,30 +80,42 @@ Reference Gluetun by container name (`http://gluetun:8892`) — both containers
 must be on the same Docker network (Unraid's default `bridge` network is
 fine). Or reference it by IP: `http://192.168.1.1:8892`.
 
-### 2. Build the image
+### 2. Add the container
 
-```bash
-cd /mnt/user/<where-you-put-this-repo>
-docker build -t jav-scraper:latest .
+The image is published to GitHub Container Registry on every push to `main`:
+
+```
+ghcr.io/anotherasian123/hana:latest
 ```
 
-### 3. Add the container
+**Unraid template (easiest).** Download the template, then add the container
+from *Docker → Add Container → Template* (user templates):
 
-Either use the Unraid XML template (`unraid-template.xml` → copy to
-`/boot/config/plugins/dynamix.docker.manager/templates/Custom.user.xml`), or
-add it manually:
+```bash
+wget -O /boot/config/plugins/dockerMan/templates-user/my-Hana.xml \
+  https://raw.githubusercontent.com/AnotherAsian123/Hana/main/unraid-template.xml
+```
 
-- **Image:** `jav-scraper:latest`
+**Manually.** Add a container with:
+
+- **Repository:** `ghcr.io/anotherasian123/hana:latest`
 - **Ports:** `8090:8090` (API)
-- **Env:** `PUID=1000`, `PGID=1000`, `TZ=UTC`,
+- **Env:** `PUID=99`, `PGID=100`, `TZ=UTC`,
   `JAVSCRAPER_PROXY=http://gluetun:8892`,
   `JAVSCRAPER_LLM_URL=http://host.docker.internal:8080/v1`,
-  `JAVSCRAPER_LLM_MODEL=qwen2.5`
+  `JAVSCRAPER_LLM_MODEL=qwen2.5`,
+  `JAVSCRAPER_IMAGES_URL_BASE=http://<unraid-ip>:8090/images`
 - **Volumes:**
-  - `/mnt/user/JAV` → `/mnt/user/JAV` (posters, shared with Jellyfin)
-  - `/mnt/user/appdata/jav-scraper` → `/mnt/user/appdata/jav-scraper` (DB + config)
-- **Extra hosts:** `host.docker.internal:host-gateway` (only if the LLM runs
-  on the Unraid host and you use that hostname)
+  - `/mnt/user/JAV` -> `/mnt/user/JAV` (posters, shared with Jellyfin)
+  - `/mnt/user/appdata/jav-scraper` -> `/mnt/user/appdata/jav-scraper` (DB)
+- **Extra parameters:** `--add-host=host.docker.internal:host-gateway` (only if
+  the LLM runs on the Unraid host and you use that hostname)
+
+> **First publish:** GitHub creates Actions-pushed packages as *private*. Open
+> the package (Repo -> Packages -> `hana` -> Package settings) and set
+> visibility to **Public**, or Unraid cannot pull it without logging in.
+
+To build locally instead: `docker build -t hana:latest .`
 
 ### 4. Smoke test
 
@@ -189,6 +202,7 @@ useful env overrides for containers:
 | `JAVSCRAPER_IMAGE_DIR` | `/mnt/user/JAV/posters` | Poster output directory |
 | `JAVSCRAPER_DB` | `/mnt/user/appdata/jav-scraper/javscraper.db` | SQLite path |
 | `JAVSCRAPER_API_PORT` | `8090` | API port |
+| `JAVSCRAPER_IMAGES_URL_BASE` | `http://192.168.1.1:8090/images` | Base URL the Jellyfin plugin uses to fetch posters |
 | `PUID` / `PGID` | `1000` | Host uid/gid for writing to the volumes |
 
 To add a translation to the genre dictionary, edit `genre_dict.json`:
@@ -225,8 +239,8 @@ The API test self-skips when FastAPI/Pydantic are not installed.
 
 ## Operations
 
-**Upgrade.** `git pull && docker build -t jav-scraper:latest . && docker
-restart jav-scraper`. The SQLite DB and posters are on volumes and are
+**Upgrade.** In Unraid, *Docker -> Check for updates -> Apply update* (or
+`docker pull ghcr.io/anotherasian123/hana:latest` and recreate the container). The SQLite DB and posters are on volumes and are
 untouched. If the schema ever changes, `db.py`'s `SCHEMA` is applied with
 `CREATE TABLE IF NOT EXISTS`; a structural migration means editing the schema
 and deleting (or renaming) the old `.db` — raw provider JSON is kept in the

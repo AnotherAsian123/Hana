@@ -1,10 +1,10 @@
 # Run the scraper. On Unraid you can skip this file entirely and use the XML
 # template instead; it's provided for docker-compose users.
 services:
-  jav-scraper:
-    build: .
-    image: jav-scraper:latest
-    container_name: jav-scraper
+  hana:
+    image: ghcr.io/anotherasian123/hana:latest
+    # build: .   # uncomment to build locally instead of pulling
+    container_name: hana
     restart: unless-stopped
     ports:
       - "8090:8090"

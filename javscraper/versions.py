@@ -107,10 +107,10 @@ def find_in_text(text: str) -> str | None:
     tokens = [t for t in (s.strip() for s in re.split(r"[^\w\-]+", text)) if t]
     for i, token in enumerate(tokens):
         if matches(token):
-            return token
+            return token.upper()
         # "SSNI 672" -> "SSNI-672" (id split by a space in the filename)
         if i + 1 < len(tokens) and token.isalpha() and tokens[i + 1][0].isdigit():
             joined = f"{token}-{tokens[i + 1]}"
             if matches(joined):
-                return joined
+                return joined.upper()
     return None

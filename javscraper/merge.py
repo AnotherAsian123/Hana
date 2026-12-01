@@ -21,7 +21,7 @@ def _first_nonempty(cands: list[ProviderResult], getter) -> tuple[Optional[objec
             continue
         v = getter(r.record)
         if v not in (None, "", []):
-            return v, r.provider
+            return v, r.record.provider
     return None, ""
 
 
@@ -71,21 +71,31 @@ def merge_results(candidates: list[ProviderResult]) -> tuple[Optional[RawRecord]
 def _merge_list(cands: list[ProviderResult], attr: str) -> tuple[list, str]:
     out: list = []
     seen: set[str] = set()
+    index: dict[str, int] = {}
     primary_provider = ""
     for r in cands:
         rec = r.record
         if rec is None:
             continue
         if not primary_provider:
-            primary_provider = r.provider
+            primary_provider = rec.provider
         items = getattr(rec, attr, []) or []
         for item in items:
             key = _item_key(item, attr)
-            if key is None or key in seen:
+            if key is None:
+                continue
+            if key in seen:
+                # fill gaps (e.g. an English genre label) from later providers
+                if isinstance(item, dict):
+                    existing = out[index[key]]
+                    for k, v in item.items():
+                        if v not in (None, "", []) and existing.get(k) in (None, "", []):
+                            existing[k] = v
                 continue
             seen.add(key)
+            index[key] = len(out)
             if isinstance(item, dict):
-                out.append(dict(item, _provider=r.provider))
+                out.append(dict(item, _provider=rec.provider))
             else:
                 out.append(item)
     return out, primary_provider

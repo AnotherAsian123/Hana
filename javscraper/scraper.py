@@ -78,7 +78,7 @@ class Scraper:
         # store raw per-provider records (kept for re-merge)
         for r in results:
             if r.record is not None and r.record.raw is not None:
-                self.db.store_raw(cid.value, r.provider, r.verdict.value, r.record.raw)
+                self.db.store_raw(cid.value, r.record.provider, r.verdict.value, r.record.raw)
 
         merged, prov = merge_results(results)
         if merged is None:

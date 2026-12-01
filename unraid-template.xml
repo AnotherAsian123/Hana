@@ -1,68 +1,31 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<Template>
-  <Name>JAV Metadata Scraper</Name>
-  <Description>Collects JAV release metadata (titles, genres, people, studio, dates, posters), auto-translates JP/CN to English, and serves it over a REST API for the Jellyfin plugin. Outbound traffic is proxied through Gluetun. Build the image first: docker build -t jav-scraper:latest .</Description>
-  <Categories>media</Categories>
-  <Repository>jav-scraper:latest</Repository>
-  <ConfigMode>file</ConfigMode>
-  <ConfigName>
-    <Name>PUID</Name>
-    <Description>User ID (PUID) for writing to host-mounted storage</Description>
-    <Default>1000</Default>
-    <Type>Number</Type>
-  </ConfigName>
-  <ConfigName>
-    <Name>PGID</Name>
-    <Description>Group ID (PGID) for writing to host-mounted storage</Description>
-    <Default>1000</Default>
-    <Type>Number</Type>
-  </ConfigName>
-  <ConfigName>
-    <Name>PROXY</Name>
-    <Description>Gluetun HTTP proxy (VPN). Container name on the same network, or an IP.</Description>
-    <Default>http://gluetun:8892</Default>
-    <Type>Text</Type>
-  </ConfigName>
-  <ConfigName>
-    <Name>SCRAPER_LLM_URL</Name>
-    <Description>LocalAI (OpenAI-compatible) endpoint used for translation. host.docker.internal reaches the Unraid host.</Description>
-    <Default>http://host.docker.internal:8080/v1</Default>
-    <Type>Text</Type>
-  </ConfigName>
-  <ConfigName>
-    <Name>SCRAPER_LLM_MODEL</Name>
-    <Description>Translation model name on the LocalAI endpoint</Description>
-    <Default>qwen2.5</Default>
-    <Type>Text</Type>
-  </ConfigName>
-  <ConfigName>
-    <Name>TIMEZONE</Name>
-    <Description>Timezone for log timestamps</Description>
-    <Default>UTC</Default>
-    <Type>Text</Type>
-  </ConfigName>
-  <Port>
-    <Name>Port</Name>
-    <Description>Scraper REST API port (host side)</Description>
-    <Default>8090</Default>
-    <Type>Number</Type>
-  </Port>
-  <Volume>
-    <HostPath>/mnt/user/JAV</HostPath>
-    <ContainerPath>/mnt/user/JAV</ContainerPath>
-    <Description>Posters — share this volume with Jellyfin so it can use local file paths</Description>
-  </Volume>
-  <Volume>
-    <HostPath>/mnt/user/appdata/jav-scraper</HostPath>
-    <ContainerPath>/mnt/user/appdata/jav-scraper</ContainerPath>
-    <Description>SQLite database and configuration</Description>
-  </Volume>
-  <Extra>
-    <Description>Extra flags, e.g. --add-host host.docker.internal:host-gateway</Description>
-  </Extra>
-  <Header>
-    <Name>JAV Metadata Scraper</Name>
-    <Description>JAV release metadata collection with automatic JP/CN to EN translation.</Description>
-    <Overview>Builds: python 3.12 + FastAPI + httpx + SQLite + Playwright (Chromium) for the anti-bot browser tier. The REST API on port 8090 is consumed by the Jellyfin plugin. See README.md in the project for full setup.</Overview>
-  </Header>
-</Template>
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Hana</Name>
+  <Repository>ghcr.io/anotherasian123/hana:latest</Repository>
+  <Registry>https://github.com/AnotherAsian123/Hana/pkgs/container/hana</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/AnotherAsian123/Hana/issues</Support>
+  <Project>https://github.com/AnotherAsian123/Hana</Project>
+  <Overview>JAV release metadata scraper (titles, genres, people, studio, dates, posters) with automatic JP/CN to EN translation, served over a REST API for the Jellyfin plugin. Outbound traffic goes through a Gluetun HTTP proxy.</Overview>
+  <Category>MediaServer:Other Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8090]/docs</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/AnotherAsian123/Hana/main/unraid-template.xml</TemplateURL>
+  <ExtraParams>--add-host=host.docker.internal:host-gateway</ExtraParams>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Gluetun (HTTP proxy on port 8892) and an OpenAI-compatible LLM endpoint such as LocalAI (optional, for translation)</Requires>
+  <Config Name="API Port" Target="8090" Default="8090" Mode="tcp" Description="Scraper REST API port" Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Posters" Target="/mnt/user/JAV" Default="/mnt/user/JAV" Mode="rw" Description="Poster/banner storage. Share this path with Jellyfin so it can use local file paths." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/JAV</Config>
+  <Config Name="Appdata" Target="/mnt/user/appdata/jav-scraper" Default="/mnt/user/appdata/jav-scraper" Mode="rw" Description="SQLite database" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/jav-scraper</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User ID for files written to host storage (Unraid: 99 = nobody)" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group ID for files written to host storage (Unraid: 100 = users)" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
+  <Config Name="TZ" Target="TZ" Default="UTC" Mode="" Description="Timezone for log timestamps" Type="Variable" Display="advanced" Required="false" Mask="false">UTC</Config>
+  <Config Name="Proxy" Target="JAVSCRAPER_PROXY" Default="http://gluetun:8892" Mode="" Description="Gluetun HTTP proxy. Container name (same Docker network) or IP:port." Type="Variable" Display="always" Required="true" Mask="false">http://gluetun:8892</Config>
+  <Config Name="LLM URL" Target="JAVSCRAPER_LLM_URL" Default="http://host.docker.internal:8080/v1" Mode="" Description="OpenAI-compatible endpoint (LocalAI) used for translation" Type="Variable" Display="always" Required="false" Mask="false">http://host.docker.internal:8080/v1</Config>
+  <Config Name="LLM Model" Target="JAVSCRAPER_LLM_MODEL" Default="qwen2.5" Mode="" Description="Translation model name on the LLM endpoint" Type="Variable" Display="always" Required="false" Mask="false">qwen2.5</Config>
+  <Config Name="Images URL base" Target="JAVSCRAPER_IMAGES_URL_BASE" Default="http://[IP]:8090/images" Mode="" Description="URL the Jellyfin plugin uses to fetch posters. Set to http://YOUR-UNRAID-IP:8090/images" Type="Variable" Display="always" Required="false" Mask="false"></Config>
+</Container>

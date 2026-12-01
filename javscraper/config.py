@@ -38,6 +38,7 @@ _ENV_ALIASES = {
     "JAVSCRAPER_DB": ("SCRAPER_DB",),
     "JAVSCRAPER_IMAGE_DIR": ("SCRAPER_IMAGE_DIR",),
     "JAVSCRAPER_API_PORT": ("SCRAPER_API_PORT",),
+    "JAVSCRAPER_IMAGES_URL_BASE": ("SCRAPER_IMAGES_URL_BASE",),
 }
 
 
@@ -148,6 +149,7 @@ def _apply_env(cfg: Config) -> Config:
     a.host = _env("JAVSCRAPER_API_HOST", a.host) or a.host
     if _env("JAVSCRAPER_API_PORT"):
         a.port = int(_env("JAVSCRAPER_API_PORT") or a.port)
+    a.images_url_base = _env("JAVSCRAPER_IMAGES_URL_BASE", a.images_url_base) or a.images_url_base
     return cfg
 
 

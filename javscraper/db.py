@@ -17,6 +17,7 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
 from .config import StorageConfig
@@ -121,6 +122,7 @@ class Database:
         with self._tx() as c:
             c.executescript(SCHEMA)
 
+    @contextmanager
     def _tx(self):
         c = self._conn()
         try:
@@ -136,6 +138,9 @@ class Database:
                        extra: Optional[dict[str, Any]] = None) -> None:
         extra = extra or {}
         title_orig = extra.get("title_original", rec.title_original)
+        title_en = extra.get("title_en", rec.title_en)
+        overview_en = extra.get("overview_en", rec.overview_en)
+        studio_label = extra.get("studio_label", rec.label)
         with self._tx() as c:
             c.execute(
                 """
@@ -143,7 +148,7 @@ class Database:
                     id, title_orig, title_lang, title_en, studio_orig, studio_label,
                     release_date, overview_orig, overview_en, director, runtime,
                     genres_json, people_json, merged_json, fetched_at, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))
                 ON CONFLICT(id) DO UPDATE SET
                     title_orig     = COALESCE(excluded.title_orig, releases.title_orig),
                     title_lang     = COALESCE(excluded.title_lang, releases.title_lang),
@@ -162,9 +167,9 @@ class Database:
                 """,
                 (
                     rec.canonical_id,
-                    title_orig, rec.title_lang, rec.title_en,
-                    rec.studio_original, rec.label,
-                    rec.release_date, rec.overview_original, rec.overview_en,
+                    title_orig, rec.title_lang, title_en,
+                    rec.studio_original, studio_label,
+                    rec.release_date, rec.overview_original, overview_en,
                     rec.director, rec.runtime,
                     json.dumps(rec.genres, ensure_ascii=False),
                     json.dumps(rec.people, ensure_ascii=False),
@@ -233,7 +238,7 @@ class Database:
         with self._tx() as c:
             c.execute(
                 "INSERT INTO raw_provider (id, provider, verdict, fetched_at, raw_json) "
-                "VALUES (?,?,?,?,?) "
+                "VALUES (?,?,?,datetime('now'),?) "
                 "ON CONFLICT(id, provider) DO UPDATE SET "
                 "verdict = excluded.verdict, raw_json = excluded.raw_json, "
                 "fetched_at = datetime('now')",
@@ -263,7 +268,7 @@ class Database:
         with self._tx() as c:
             c.execute(
                 "INSERT INTO translations (hash, source, lang, target, target_lang, via) "
-                "VALUES (?,?,?,?,?) "
+                "VALUES (?,?,?,?,?,?) "
                 "ON CONFLICT(hash) DO UPDATE SET target = excluded.target, via = excluded.via",
                 (h, source, lang, target, target_lang, via),
             )
