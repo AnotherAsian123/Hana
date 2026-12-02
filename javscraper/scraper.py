@@ -1,14 +1,14 @@
-"""Core orchestration: scrape one or many IDs, merge, translate, persist.
+"""Core orchestration: scrape -> merge -> images -> translate -> persist.
 
-This is the heart of the scraper. A :class:`Scraper` owns the HTTP client, the
-anti-bot fetcher, the image store, the translator and the database, and exposes
-:meth:`scrape` (one id) and :meth:`scrape_many` (a batch with bounded
-concurrency).
+A :class:`Scraper` owns the HTTP client, the anti-bot fetcher, the image
+store, the translator and the database.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 from typing import Iterable, Optional
 
 from .antibot import Fetcher
@@ -17,9 +17,10 @@ from .db import Database
 from .httpclient import HttpClient
 from .images import ImageStore
 from .merge import merge_results
-from .models import CanonicalId, ProviderResult, Verdict
+from .models import CanonicalId, ProviderResult, RawRecord, Verdict, has_cjk
 from .providers import get_provider_class
 from .translate import Translator
+from .versions import extract, suffix_label
 
 log = logging.getLogger("javscraper")
 
@@ -29,135 +30,274 @@ class Scraper:
         self.cfg = cfg
         self.db = db or Database(cfg.storage)
         self.http = HttpClient(cfg.net)
-        self.fetcher = Fetcher(
-            self.http, cfg.net, cfg.browser,
-            use_browser=cfg.providers.use_browser)
+        self.fetcher = Fetcher(self.http, cfg.net, cfg.browser,
+                               use_browser=cfg.providers.use_browser)
         self.images = ImageStore(self.fetcher, self.db, cfg.images)
-        self.translator = Translator(cfg.translate, self.db)
-        self._providers = []
-        for name in cfg.providers.enabled:
+        self.translator = Translator(cfg.translate, self.db, root_cfg=cfg)
+        self._providers = self._build(cfg.providers.enabled)
+        self._locks: dict[str, asyncio.Lock] = {}
+        self.last_results: dict[str, list[dict]] = {}
+
+    def _build(self, names: Iterable[str]) -> list:
+        out = []
+        for name in names:
             cls = get_provider_class(name)
             if cls is None:
                 log.warning("unknown provider %r skipped", name)
                 continue
-            self._providers.append(cls(self.fetcher))
+            out.append(cls(self.fetcher, self.cfg.providers))
+        return out
 
     async def close(self) -> None:
+        await self.translator.aclose()
         await self.fetcher.aclose()
 
     # ---- single id ----------------------------------------------------
 
-    async def scrape(self, raw_id: str) -> Optional[dict]:
-        """Scrape one release id (with any variant suffix), merge, translate,
-        persist, and return the stored record dict (or None)."""
-        try:
-            cid = CanonicalId.parse(raw_id)
-        except ValueError:
+    async def scrape(self, raw_id: str, *, force: bool = False,
+                     providers: Optional[list[str]] = None) -> Optional[dict]:
+        """Scrape one id (suffixes / filename noise allowed), merge,
+        download artwork, translate, persist; return the stored record."""
+        cid = extract(raw_id or "")
+        if cid is None:
             log.warning("unparseable id %r", raw_id)
             return None
+        for suffix in cid.suffixes:
+            self.db.add_variant(cid.value, suffix, label=suffix_label(suffix),
+                                source_id=(raw_id or "").strip()[:200], provider="request")
 
-        # record any variant suffixes seen
-        if cid.suffixes:
-            for suffix in cid.suffixes:
-                self.db.add_variant(cid.value, suffix,
-                                    label=_suffix_label(suffix),
-                                    source_id=raw_id.strip(), provider="request")
+        lock = self._locks.setdefault(cid.value, asyncio.Lock())
+        async with lock:
+            if not force:
+                existing = self.db.get_release(cid.value)
+                if existing is not None:
+                    return existing
+            return await self._scrape_locked(cid, providers, force)
 
-        # fetch from every provider concurrently (bounded), keep results in
-        # provider priority order
-        results: list[ProviderResult] = []
-        async def run(p):
+    async def _scrape_locked(self, cid: CanonicalId, providers: Optional[list[str]],
+                             force: bool) -> Optional[dict]:
+        provs = self._build(providers) if providers else self._providers
+
+        async def run(p) -> ProviderResult:
             try:
                 return await p.fetch(cid)
             except Exception as exc:
                 log.warning("provider %s failed for %s: %s", p.name, cid.value, exc)
-                return ProviderResult(verdict=Verdict.ERROR,
-                                      canonical_id=cid.value, error=str(exc))
-        results = await asyncio.gather(*(run(p) for p in self._providers))
+                return ProviderResult(verdict=Verdict.ERROR, canonical_id=cid.value, error=str(exc))
 
-        # store raw per-provider records (kept for re-merge)
-        for r in results:
+        results = await asyncio.gather(*(run(p) for p in provs))
+        self.last_results[cid.value] = [
+            {"provider": p.name, "verdict": r.verdict.value, "tier": r.tier, "error": r.error}
+            for p, r in zip(provs, results)]
+        for p, r in zip(provs, results):
+            log.info("%s %-10s %s%s", cid.value, p.name, r.verdict.value,
+                     f" ({r.error})" if r.error and not r.ok else "")
             if r.record is not None and r.record.raw is not None:
                 self.db.store_raw(cid.value, r.record.provider, r.verdict.value, r.record.raw)
 
         merged, prov = merge_results(results)
         if merged is None:
             return None
+        merged.canonical_id = cid.value
 
-        # download images from the provider that supplied the best poster
-        # (use the primary/merged record's image list)
-        await self.images.store(merged)
+        try:
+            await self.images.store(merged, force=force)
+        except Exception as exc:  # artwork must never sink the metadata
+            log.warning("image stage failed for %s: %s", cid.value, exc)
 
-        # translate stored fields (genres via the dictionary, free text via LLM)
-        translated = await self._translate(merged, prov)
-        self.db.upsert_release(merged, prov, extra=translated)
-
+        extra = await self.translate_record(merged)
+        self.db.upsert_release(merged, prov, extra=extra)
         return self.db.get_release(cid.value)
 
-    async def _translate(self, merged, prov: dict) -> dict:
-        """Translate stored fields in place and return extras to store.
+    # ---- translation --------------------------------------------------
 
-        Genres get an ``en`` key (dictionary first, LLM for unknowns);
-        titles/overview get an English copy when the source has no reference
-        English text (JavBus's /en/ page supplies it for free).
-        """
+    async def translate_record(self, merged: RawRecord) -> dict:
+        """Fill English fields on ``merged`` (genres/people in place) and
+        return the extra columns to store. ``pending`` is set when something
+        could not be translated yet (LocalAI down) so the backfill retries."""
+        tr = self.translator
+        tcfg = self.cfg.translate
         extra: dict = {}
-        lang = merged.title_lang or "ja"
+        pending = False
+        en_raw = {}
+        for praw in (merged.raw or {}).values():
+            if isinstance(praw, dict) and isinstance(praw.get("en"), dict):
+                for k, v in praw["en"].items():
+                    en_raw.setdefault(k, v)
+
+        # genres
+        need = [g["original"] for g in merged.genres
+                if g.get("original") and not (g.get("en") and not has_cjk(g["en"]))]
+        mapping = await tr.translate_genres(need) if need else {}
         for g in merged.genres:
-            orig = (g.get("original") or "").strip()
-            if not orig:
+            if g.get("en") and not has_cjk(g["en"]):
                 continue
-            if g.get("lang") == "en" and g.get("original"):
-                # already English; keep as-is
-                g.setdefault("en", orig)
+            en = mapping.get(g.get("original", ""))
+            if en:
+                g["en"] = en
+            elif has_cjk(g.get("original")):
+                pending = True
+        merged.genres = _dedupe_genres(merged.genres, tcfg.genre_blocklist)
+
+        # title / overview
+        if tcfg.titles:
+            if merged.title_en and not has_cjk(merged.title_en):
+                extra["title_en"] = merged.title_en
+            elif merged.title_original:
+                en = await tr.translate(merged.title_original, merged.title_lang or "ja", "title")
+                if en:
+                    extra["title_en"] = en
+                elif has_cjk(merged.title_original):
+                    pending = True
+        if tcfg.overviews and merged.overview_original and not (
+                merged.overview_en and not has_cjk(merged.overview_en)):
+            en = await tr.translate(merged.overview_original, "ja", "overview")
+            if en:
+                extra["overview_en"] = en
+            elif has_cjk(merged.overview_original):
+                pending = True
+
+        # studio / label / series
+        for attr, col in (("studio_original", "studio_label"), ("label", "label_en"),
+                          ("series", "series_en")):
+            val = getattr(merged, attr)
+            if not val:
                 continue
-            g["en"] = self.translator.translate_genre(orig, g.get("lang") or "ja")
-        if merged.title_original and not merged.title_en:
-            extra["title_en"] = await self.translator.translate(merged.title_original, lang)
-        if merged.overview_original and not merged.overview_en:
-            extra["overview_en"] = await self.translator.translate(merged.overview_original, lang)
-        if merged.studio_original and not merged.studio_label:
-            extra["studio_label"] = self.translator.translate_genre(
-                merged.studio_original, lang) if not merged.studio_original.isascii() \
-                else merged.studio_original
+            if en_raw.get(attr):
+                extra[col] = en_raw[attr]
+            elif not has_cjk(val):
+                extra[col] = val
+            elif tcfg.studios:
+                en = await tr.translate(val, "ja", "studio")
+                if en:
+                    extra[col] = en
+                else:
+                    pending = True
+
+        # people
+        if tcfg.names:
+            for p in merged.people:
+                if p.get("name_en") and not has_cjk(p["name_en"]):
+                    continue
+                if not has_cjk(p.get("name")):
+                    p["name_en"] = p.get("name")
+                    continue
+                en = await tr.translate(p["name"], "ja", "name", hint=p.get("reading"))
+                if en:
+                    p["name_en"] = en
+                else:
+                    pending = True
+        merged.people = _dedupe_people(merged.people)
+        extra["pending"] = bool(pending and tr.llm_enabled)
         return extra
+
+    async def retranslate(self, release_id: str) -> Optional[dict]:
+        """Re-run translation for a stored release from its raw provider
+        records (no network to providers)."""
+        rec = self.db.get_release(release_id)
+        if rec is None:
+            return None
+        merged = RawRecord(provider="db", canonical_id=release_id,
+                           title_original=rec.get("title_orig"),
+                           title_lang=rec.get("title_lang"),
+                           title_en=None if has_cjk(rec.get("title_en")) else rec.get("title_en"),
+                           studio_original=rec.get("studio_orig"), label=rec.get("label"),
+                           series=rec.get("series"), overview_original=rec.get("overview_orig"),
+                           overview_en=None if has_cjk(rec.get("overview_en")) else rec.get("overview_en"))
+        merged.genres = rec.get("genres") or []
+        merged.people = rec.get("people") or []
+        merged.raw = self.db.get_raw(release_id)
+        extra = await self.translate_record(merged)
+        self.db.update_fields(
+            release_id,
+            title_en=extra.get("title_en") or rec.get("title_en"),
+            overview_en=extra.get("overview_en") or rec.get("overview_en"),
+            studio_label=extra.get("studio_label") or rec.get("studio_label"),
+            label_en=extra.get("label_en") or rec.get("label_en"),
+            series_en=extra.get("series_en") or rec.get("series_en"),
+            genres_json=json.dumps(merged.genres, ensure_ascii=False),
+            people_json=json.dumps(merged.people, ensure_ascii=False),
+            pending=1 if extra.get("pending") else 0)
+        return self.db.get_release(release_id)
+
+    async def backfill_pending(self, limit: int = 50) -> int:
+        n = 0
+        for rid in self.db.pending_ids(limit):
+            try:
+                await self.retranslate(rid)
+                n += 1
+            except Exception as exc:  # pragma: no cover
+                log.warning("backfill failed for %s: %s", rid, exc)
+        return n
 
     # ---- batch --------------------------------------------------------
 
-    async def scrape_many(self, raw_ids: Iterable[str],
-                          concurrency: int = 8) -> list[dict]:
+    async def scrape_many(self, raw_ids: Iterable[str], concurrency: int = 4,
+                          force: bool = False) -> list[dict]:
         sem = asyncio.Semaphore(max(1, concurrency))
         out: list[dict] = []
 
         async def worker(raw_id: str):
             async with sem:
-                rec = await self.scrape(raw_id)
+                try:
+                    rec = await self.scrape(raw_id, force=force)
+                except Exception as exc:
+                    log.warning("scrape failed for %s: %s", raw_id, exc)
+                    return
                 if rec is not None:
                     out.append(rec)
 
         await asyncio.gather(*(worker(i) for i in raw_ids))
         return out
 
+    @staticmethod
+    def scan_dir(root: str, exts=(".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts",
+                                  ".m2ts", ".m4v", ".iso", ".strm")) -> list[str]:
+        """Every distinct base id found under ``root`` (by file name)."""
+        seen: dict[str, str] = {}
+        for dirpath, _dirs, files in os.walk(root):
+            for f in files:
+                if f.lower().endswith(exts):
+                    cid = extract(os.path.join(dirpath, f))
+                    if cid and cid.value not in seen:
+                        seen[cid.value] = f
+        return sorted(seen)
+
     # ---- queries ------------------------------------------------------
 
     def search(self, text: str, limit: int = 50) -> list[dict]:
-        """Search stored releases by id, title or studio (case-insensitive)."""
-        like = f"%{text}%"
-        c = self.db._conn()
-        rows = c.execute(
-            """
-            SELECT id FROM releases
-            WHERE id LIKE ? OR title_orig LIKE ? OR title_en LIKE ?
-               OR studio_orig LIKE ?
-            LIMIT ?
-            """, (like, like, like, like, limit)).fetchall()
-        return [self.db.get_release(r["id"]) for r in rows]
+        return [r for r in (self.db.get_release(i) for i in self.db.search(text, limit)) if r]
 
 
-def _suffix_label(suffix: str) -> str:
-    return {
-        "U": "Uncensored",
-        "LTX": "AI-enhanced",
-        "4K": "4K",
-        "UNC": "Uncensored",
-    }.get(suffix.upper(), suffix.upper())
+def _dedupe_genres(genres: list[dict], blocklist: list[str]) -> list[dict]:
+    block = {b.strip().lower() for b in blocklist or []}
+    out, seen = [], set()
+    for g in genres:
+        key = (g.get("en") or g.get("original") or "").strip().lower()
+        if not key or key in seen or key in block:
+            continue
+        seen.add(key)
+        g.pop("_slug", None)
+        out.append(g)
+    return out
+
+
+def _dedupe_people(people: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    index: dict[tuple, int] = {}
+    for p in people:
+        key = (p.get("role", "actor"), (p.get("name_en") or p.get("name") or "").strip().lower())
+        if not key[1]:
+            continue
+        p.pop("_slug", None)
+        if key in index:
+            cur = out[index[key]]
+            # prefer the Japanese original as "name" when one side has it
+            if has_cjk(p.get("name")) and not has_cjk(cur.get("name")):
+                cur["name"] = p["name"]
+            for k, v in p.items():
+                cur.setdefault(k, v)
+            continue
+        index[key] = len(out)
+        out.append(p)
+    return out

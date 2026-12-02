@@ -1,4 +1,0 @@
-C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\publish\Jellyfin.Plugin.Hana.dll
-C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\publish\Jellyfin.Plugin.Hana.deps.json
-C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\publish\Jellyfin.Plugin.Hana.pdb
-C:\Users\Jono\Documents\Stuff\Projects\MetadataScraper\Hana\jellyfin-plugin\Jellyfin.Plugin.Hana\publish\Jellyfin.Plugin.Hana.xml

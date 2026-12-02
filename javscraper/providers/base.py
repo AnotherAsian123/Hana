@@ -1,19 +1,23 @@
-"""Provider base class and registry.
+"""Provider base class, registry and shared parsing helpers.
 
 A :class:`Provider` turns a canonical ID into a :class:`ProviderResult` for
-one source. Providers are *adapters*: they know how to build the request URL
-for their source and how to parse the response into a
-:class:`~javscraper.models.RawRecord`. The anti-bot escalation is shared and
-lives in :class:`~javscraper.antibot.Fetcher`, so a provider just declares its
-challenge markers and hands the body to ``parse``.
+one source. Providers are adapters: they build request URLs and parse
+responses into a :class:`~javscraper.models.RawRecord`. Anti-bot escalation
+is shared and lives in :class:`~javscraper.antibot.Fetcher`.
 """
 from __future__ import annotations
 
+import html as htmllib
 import logging
-from typing import Callable, Optional
+import re
+from typing import TYPE_CHECKING, Callable, Optional
+from urllib.parse import urljoin as _urljoin
 
 from ..antibot import Fetcher
 from ..models import CanonicalId, ProviderResult, RawRecord, Verdict
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..config import ProvidersConfig
 
 log = logging.getLogger("javscraper.provider")
 
@@ -38,102 +42,162 @@ class Provider:
     name: str = "base"
     #: base URL for the source
     base_url: str = ""
-    #: case-insensitive substrings that mean "this is an anti-bot challenge"
+    #: case-insensitive substrings that mean "anti-bot challenge"
     challenge_markers: tuple[str, ...] = ()
-    #: a lower number = higher priority when merging
-    priority: int = 500
+    #: substrings (URL or body) that mean "not available in your country"
+    geo_markers: tuple[str, ...] = ()
+    #: CSS selector the browser tier waits for
+    wait_selector: Optional[str] = None
 
-    def __init__(self, fetcher: Fetcher):
+    def __init__(self, fetcher: Fetcher, settings: Optional["ProvidersConfig"] = None):
         self.fetcher = fetcher
+        self.settings = settings
 
-    # ---- URL helpers (override per source) ----------------------------
+    # ---- capability ---------------------------------------------------
+
+    def supports(self, cid: CanonicalId) -> bool:
+        """Return False to skip ids this source never has (saves requests)."""
+        return True
 
     def detail_url(self, cid: CanonicalId) -> Optional[str]:
-        """Return the detail URL for a canonical id, or ``None`` if this
-        provider cannot look this id up directly."""
         return None
 
     def search_url(self, cid: CanonicalId) -> Optional[str]:
-        """Return a search-results URL (for sources without a clean detail
-        URL). Defaults to None."""
         return None
 
     # ---- fetch --------------------------------------------------------
 
     async def fetch(self, cid: CanonicalId) -> ProviderResult:
-        """Fetch metadata for ``cid``, escalating anti-bot tiers as needed.
-
-        Subclasses override :meth:`parse` and, where they have a direct detail
-        URL, :meth:`detail_url`. The default flow is: try the detail URL, then
-        fall back to a search URL and pick the first matching result.
-        """
+        """Default flow: detail URL first, then search -> detail."""
+        if not self.supports(cid):
+            return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value,
+                                  error="id family not served by this provider")
         res: Optional[ProviderResult] = None
         url = self.detail_url(cid)
         if url is not None:
             res = await self._fetch_url(cid, url)
-            if res.ok or res.verdict is Verdict.NOT_FOUND:
+            if res.ok or res.verdict is Verdict.GEO_BLOCK:
                 return res
-        # fall back to search-based lookup
         surl = self.search_url(cid)
         if surl is not None:
-            res = await self._fetch_via_search(cid, surl)
-            if res.ok or res.verdict is Verdict.NOT_FOUND:
-                return res
-        if res is not None:
-            return res
-        return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value)
+            sres = await self._fetch_via_search(cid, surl)
+            if sres.ok or res is None:
+                return sres
+        return res or ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value)
 
     async def _fetch_url(self, cid: CanonicalId, url: str) -> ProviderResult:
         parse: Callable = lambda body, final: self.parse(cid, body, final)
         return await self.fetcher.fetch(
             self.name, url,
             challenge_markers=self.challenge_markers,
+            geo_markers=self.geo_markers,
             headers=self.request_headers(),
-            parse=parse)
+            parse=parse, canonical_id=cid.value,
+            wait_selector=self.wait_selector)
 
     async def _fetch_via_search(self, cid: CanonicalId, search_url: str) -> ProviderResult:
-        """GET the search page, find the detail link for our id, then fetch it."""
-        from .antibot import classify
-        resp = await self.fetcher.http.get(self.name, search_url,
-                                           headers=self.request_headers())
-        verdict = classify(resp.status_code, str(resp.url), resp.content,
-                           challenge_markers=self.challenge_markers)
+        verdict, body, final, _tier = await self.fetcher.get_page(
+            self.name, search_url,
+            challenge_markers=self.challenge_markers,
+            geo_markers=self.geo_markers,
+            headers=self.request_headers())
         if verdict is not Verdict.SUCCESS:
-            return ProviderResult(verdict=verdict, canonical_id=cid.value)
-        detail = self.extract_detail_link(cid, resp.text)
+            return ProviderResult(verdict=verdict, canonical_id=cid.value,
+                                  error=f"search {verdict.value}")
+        detail = self.extract_detail_link(cid, body.decode("utf-8", "ignore"), final)
         if not detail:
-            return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value)
+            return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value,
+                                  error="no search hit")
         return await self._fetch_url(cid, detail)
 
     # ---- overrides ----------------------------------------------------
 
     def request_headers(self) -> dict[str, str]:
-        """Per-request headers (cookies, referer). Empty by default."""
         return {}
 
     def parse(self, cid: CanonicalId, body: bytes, final_url: str
               ) -> Optional[ProviderResult]:
-        """Parse a successful response body into a RawRecord, or return None
-        if there is nothing usable. Must set ``record.canonical_id``."""
         raise NotImplementedError
 
-    def extract_detail_link(self, cid: CanonicalId, html: str) -> Optional[str]:
-        """From a search-results page, return the absolute detail URL for
-        ``cid`` (first match). Default: search for the id in hrefs."""
-        import re
-        low_id = cid.value.lower()
-        # match hrefs containing the id (letters-digits), tolerant of the
-        # number being embedded
-        for m in re.finditer(r'href="([^"]+)"', html):
-            href = m.group(1)
-            if low_id.lower().replace("-", "") in re.sub(r"[^0-9a-z]", "", href.lower()):
-                return href if href.startswith("http") else urljoin(self.base_url, href)
+    def extract_detail_link(self, cid: CanonicalId, html: str, page_url: str) -> Optional[str]:
+        """Default: first href whose alphanumerics contain the id's."""
+        want = compact(cid.value)
+        for m in re.finditer(r'href="([^"#]+)"', html):
+            href = htmllib.unescape(m.group(1))
+            if want in compact(href):
+                return _urljoin(page_url or self.base_url, href)
         return None
+
+    def ok(self, cid: CanonicalId, rec: RawRecord, final_url: str,
+           extra_raw: Optional[dict] = None) -> ProviderResult:
+        rec.raw = {"url": final_url, **(extra_raw or {})}
+        return ProviderResult(verdict=Verdict.SUCCESS, canonical_id=cid.value, record=rec)
+
+
+# ---- shared helpers --------------------------------------------------------
+
+def compact(s: str) -> str:
+    """Lowercase alphanumerics only: ``SSNI-672`` -> ``ssni672``."""
+    return re.sub(r"[^0-9a-z]", "", (s or "").lower())
 
 
 def urljoin(base: str, path: str) -> str:
-    if path.startswith("http://") or path.startswith("https://"):
+    if not path:
         return path
-    if path.startswith("/"):
-        return base.rstrip("/") + path
-    return base.rstrip("/") + "/" + path
+    if path.startswith("//"):
+        return "https:" + path
+    return _urljoin(base if base.endswith("/") else base + "/", path)
+
+
+def clean_text(s: Optional[str]) -> str:
+    if not s:
+        return ""
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = htmllib.unescape(s).replace("　", " ").replace("\xa0", " ")
+    s = re.sub(r"[ \t\r\f\v]+", " ", s)
+    s = re.sub(r"\n\s*", "\n", s)
+    return s.strip()
+
+
+def strip_id_prefix(title: str, cid: CanonicalId) -> str:
+    """``SSNI-672 Some Title`` -> ``Some Title``."""
+    if not title:
+        return title
+    pat = re.compile(r"^\s*[\[【(]?" + r"[-_ .]?".join(
+        re.escape(ch) for ch in re.sub(r"[-_]", "", cid.value)) + r"[A-Z]*[\]】)]?\s*[-:：|]?\s*",
+        re.I)
+    out = pat.sub("", title, count=1).strip()
+    return out or title.strip()
+
+
+_DATE = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})")
+
+
+def iso_date(s: Optional[str]) -> Optional[str]:
+    if not s:
+        return None
+    m = _DATE.search(s)
+    if not m:
+        return None
+    y, mo, d = (int(x) for x in m.groups())
+    if not (1980 <= y <= 2100 and 1 <= mo <= 12 and 1 <= d <= 31):
+        return None
+    return f"{y:04d}-{mo:02d}-{d:02d}"
+
+
+def minutes(s: Optional[str]) -> Optional[str]:
+    """``120分鐘`` / ``120 min`` / ``02:00:00`` / ``PT120M`` -> ``"120"``."""
+    if not s:
+        return None
+    s = str(s)
+    m = re.search(r"(\d{1,2}):(\d{2}):(\d{2})", s)
+    if m:
+        return str(int(m.group(1)) * 60 + int(m.group(2)))
+    m = re.search(r"(\d{1,4})", s)
+    if not m:
+        return None
+    v = int(m.group(1))
+    if "sec" in s.lower() or v > 1000:   # seconds
+        v = round(v / 60)
+    return str(v) if v > 0 else None

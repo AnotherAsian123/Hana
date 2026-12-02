@@ -30,15 +30,20 @@ CREATE TABLE IF NOT EXISTS releases (
     title_lang     TEXT,
     title_en       TEXT,
     studio_orig    TEXT,
-    studio_label   TEXT,
+    studio_label   TEXT,                      -- English studio name (display)
+    label          TEXT,
+    label_en       TEXT,
+    series         TEXT,
+    series_en      TEXT,
     release_date   TEXT,
     overview_orig  TEXT,
     overview_en    TEXT,
     director       TEXT,
     runtime        TEXT,
     genres_json    TEXT,                      -- [{original, lang, en}, ...]
-    people_json    TEXT,                      -- [{name, name_lang, role}, ...]
+    people_json    TEXT,                      -- [{name, name_lang, name_en, role}, ...]
     merged_json    TEXT,                      -- per-field provenance
+    pending        INTEGER DEFAULT 0,         -- 1 = some fields still need translation
     fetched_at     TEXT,
     updated_at     TEXT
 );
@@ -89,11 +94,18 @@ CREATE TABLE IF NOT EXISTS images (
 );
 
 CREATE INDEX IF NOT EXISTS idx_releases_date   ON releases(release_date);
+CREATE INDEX IF NOT EXISTS idx_releases_pending ON releases(pending);
 CREATE INDEX IF NOT EXISTS idx_releases_studio ON releases(studio_orig);
 CREATE INDEX IF NOT EXISTS idx_images_hash     ON images(content_hash);
 CREATE INDEX IF NOT EXISTS idx_aliases_base    ON aliases(base_id);
 CREATE INDEX IF NOT EXISTS idx_raw_id          ON raw_provider(id);
 """
+
+
+_MIGRATIONS = (
+    ("label", "TEXT"), ("label_en", "TEXT"), ("series", "TEXT"),
+    ("series_en", "TEXT"), ("pending", "INTEGER DEFAULT 0"),
+)
 
 
 class Database:
@@ -120,6 +132,13 @@ class Database:
 
     def _init_schema(self) -> None:
         with self._tx() as c:
+            # add columns introduced after the first release *before* the
+            # schema script (which indexes some of them) runs
+            have = {r[1] for r in c.execute("PRAGMA table_info(releases)")}
+            if have:
+                for col, decl in _MIGRATIONS:
+                    if col not in have:
+                        c.execute(f"ALTER TABLE releases ADD COLUMN {col} {decl}")
             c.executescript(SCHEMA)
 
     @contextmanager
@@ -136,46 +155,76 @@ class Database:
 
     def upsert_release(self, rec: RawRecord, provenance: dict[str, str],
                        extra: Optional[dict[str, Any]] = None) -> None:
+        """Insert/update a merged release. ``extra`` carries translated
+        fields (title_en, overview_en, studio_label, label_en, series_en,
+        pending) that override what is on ``rec``."""
         extra = extra or {}
-        title_orig = extra.get("title_original", rec.title_original)
-        title_en = extra.get("title_en", rec.title_en)
-        overview_en = extra.get("overview_en", rec.overview_en)
-        studio_label = extra.get("studio_label", rec.label)
+        vals = {
+            "title_orig": extra.get("title_original", rec.title_original),
+            "title_lang": rec.title_lang,
+            "title_en": extra.get("title_en", rec.title_en),
+            "studio_orig": rec.studio_original,
+            "studio_label": extra.get("studio_label"),
+            "label": rec.label,
+            "label_en": extra.get("label_en"),
+            "series": rec.series,
+            "series_en": extra.get("series_en"),
+            "release_date": rec.release_date,
+            "overview_orig": rec.overview_original,
+            "overview_en": extra.get("overview_en", rec.overview_en),
+            "director": rec.director,
+            "runtime": rec.runtime,
+        }
+        cols = list(vals)
         with self._tx() as c:
             c.execute(
-                """
-                INSERT INTO releases (
-                    id, title_orig, title_lang, title_en, studio_orig, studio_label,
-                    release_date, overview_orig, overview_en, director, runtime,
-                    genres_json, people_json, merged_json, fetched_at, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))
+                f"""
+                INSERT INTO releases (id, {", ".join(cols)}, genres_json, people_json,
+                                      merged_json, pending, fetched_at, updated_at)
+                VALUES (?, {", ".join("?" for _ in cols)}, ?, ?, ?, ?,
+                        datetime('now'), datetime('now'))
                 ON CONFLICT(id) DO UPDATE SET
-                    title_orig     = COALESCE(excluded.title_orig, releases.title_orig),
-                    title_lang     = COALESCE(excluded.title_lang, releases.title_lang),
-                    title_en       = COALESCE(excluded.title_en, releases.title_en),
-                    studio_orig    = COALESCE(excluded.studio_orig, releases.studio_orig),
-                    studio_label   = COALESCE(excluded.studio_label, releases.studio_label),
-                    release_date   = COALESCE(excluded.release_date, releases.release_date),
-                    overview_orig  = COALESCE(excluded.overview_orig, releases.overview_orig),
-                    overview_en    = COALESCE(excluded.overview_en, releases.overview_en),
-                    director       = COALESCE(excluded.director, releases.director),
-                    runtime        = COALESCE(excluded.runtime, releases.runtime),
-                    genres_json    = excluded.genres_json,
-                    people_json    = excluded.people_json,
-                    merged_json    = excluded.merged_json,
-                    updated_at     = datetime('now')
+                    {", ".join(f"{k} = COALESCE(excluded.{k}, releases.{k})" for k in cols)},
+                    genres_json = excluded.genres_json,
+                    people_json = excluded.people_json,
+                    merged_json = excluded.merged_json,
+                    pending     = excluded.pending,
+                    updated_at  = datetime('now')
                 """,
-                (
-                    rec.canonical_id,
-                    title_orig, rec.title_lang, title_en,
-                    rec.studio_original, studio_label,
-                    rec.release_date, rec.overview_original, overview_en,
-                    rec.director, rec.runtime,
-                    json.dumps(rec.genres, ensure_ascii=False),
-                    json.dumps(rec.people, ensure_ascii=False),
-                    json.dumps(provenance, ensure_ascii=False),
-                ),
+                (rec.canonical_id, *vals.values(),
+                 json.dumps(rec.genres, ensure_ascii=False),
+                 json.dumps(rec.people, ensure_ascii=False),
+                 json.dumps(provenance, ensure_ascii=False),
+                 1 if extra.get("pending") else 0),
             )
+
+    def update_fields(self, release_id: str, **fields: Any) -> None:
+        """Patch individual columns (used by the translation backfill)."""
+        allowed = {"title_en", "overview_en", "studio_label", "label_en", "series_en",
+                   "genres_json", "people_json", "pending"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if not sets:
+            return
+        with self._tx() as c:
+            c.execute(
+                f"UPDATE releases SET {', '.join(f'{k} = ?' for k in sets)}, "
+                "updated_at = datetime('now') WHERE id = ?",
+                (*sets.values(), release_id))
+
+    def pending_ids(self, limit: int = 100) -> list[str]:
+        c = self._conn()
+        return [r["id"] for r in c.execute(
+            "SELECT id FROM releases WHERE pending = 1 ORDER BY updated_at LIMIT ?", (limit,))]
+
+    def search(self, text: str, limit: int = 50) -> list[str]:
+        like = f"%{text}%"
+        c = self._conn()
+        return [r["id"] for r in c.execute(
+            """SELECT id FROM releases
+               WHERE id LIKE ? OR title_orig LIKE ? OR title_en LIKE ?
+                  OR studio_orig LIKE ? OR studio_label LIKE ? OR people_json LIKE ?
+               ORDER BY release_date DESC LIMIT ?""",
+            (like, like, like, like, like, like, limit))]
 
     def get_release(self, release_id: str) -> Optional[dict[str, Any]]:
         c = self._conn()
@@ -183,11 +232,13 @@ class Database:
         if row is None:
             return None
         out = dict(row)
+        out["pending"] = bool(out.get("pending"))
         for f in ("genres_json", "people_json", "merged_json"):
             try:
                 out[f.replace("_json", "")] = json.loads(out.get(f) or "null")
             except json.JSONDecodeError:
                 out[f.replace("_json", "")] = None
+            out.pop(f, None)
         return out
 
     def iter_releases(self) -> Iterable[dict[str, Any]]:
@@ -299,6 +350,13 @@ class Database:
         c = self._conn()
         return [dict(r) for r in c.execute(
             "SELECT * FROM images WHERE id = ?", (release_id,))]
+
+    def delete_images(self, release_id: str, kind: Optional[str] = None) -> None:
+        with self._tx() as c:
+            if kind:
+                c.execute("DELETE FROM images WHERE id = ? AND kind = ?", (release_id, kind))
+            else:
+                c.execute("DELETE FROM images WHERE id = ?", (release_id,))
 
     def image_by_hash(self, content_hash: str) -> Optional[dict[str, Any]]:
         c = self._conn()

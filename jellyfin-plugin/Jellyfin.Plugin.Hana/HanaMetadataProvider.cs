@@ -1,6 +1,6 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.Hana.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Providers;
@@ -9,74 +9,120 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Hana;
 
-/// <summary>Looks up movie metadata in the scraper's REST API.</summary>
+/// <summary>Looks up movie metadata in Hana's REST API.</summary>
 public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetadataProvider> logger)
     : IRemoteMetadataProvider<Movie, MovieInfo>, IHasOrder
 {
-    private const string ProviderKey = "Hana";
+    /// <summary>Provider id key stored on items.</summary>
+    public const string ProviderKey = "Hana";
     private const string LegacyProviderKey = "JavScraper";
-
-    private static bool TryGetProviderId(System.Collections.Generic.IDictionary<string, string> providerIds, out string? id) =>
-        (providerIds.TryGetValue(ProviderKey, out id) && !string.IsNullOrWhiteSpace(id))
-        || (providerIds.TryGetValue(LegacyProviderKey, out id) && !string.IsNullOrWhiteSpace(id));
-
-    private static readonly Regex IdRegex = new(
-        @"(?<![A-Z0-9])(?<studio>FC2[-._ ]?PPV|[A-Z]{2,10})[-._ ]?(?<number>[0-9]{2,8}?)(?:LTX|4K|UNC|U)*(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <inheritdoc />
     public string Name => "Hana";
 
     /// <inheritdoc />
-    public int Order => 10;
+    public int Order => 0;
 
-    /// <summary>Gets the stored or filename-derived release ID.</summary>
-    public static string? ExtractId(BaseItem item) =>
-        TryGetProviderId(item.ProviderIds, out var id)
-            ? id
-            : ExtractId(item.Name) ?? ExtractId(item.Path);
+    internal static HttpClient CreateClient(IHttpClientFactory clients, PluginConfiguration config)
+    {
+        var http = clients.CreateClient();
+        http.Timeout = TimeSpan.FromSeconds(Math.Max(10, config.TimeoutSeconds));
+        return http;
+    }
+
+    internal static bool TryGetProviderId(IDictionary<string, string> providerIds, out string? id)
+    {
+        if (providerIds.TryGetValue(ProviderKey, out id) && !string.IsNullOrWhiteSpace(id))
+        {
+            return true;
+        }
+
+        return providerIds.TryGetValue(LegacyProviderKey, out id) && !string.IsNullOrWhiteSpace(id);
+    }
+
+    /// <summary>
+    /// Resolve the release id for an item: stored provider id first, then the
+    /// server's parser on the file name / folder / item name. Suffixes such as
+    /// -4K, -U, -LTX, -C are understood by the server and stripped.
+    /// </summary>
+    internal static async Task<ScraperClient.IdInfo?> ResolveAsync(
+        HttpClient http, string baseUrl, IDictionary<string, string> providerIds,
+        string? path, string? name, string? originalTitle, CancellationToken cancellationToken)
+    {
+        var fromPath = string.IsNullOrWhiteSpace(path) ? null : path;
+        if (TryGetProviderId(providerIds, out var stored))
+        {
+            // keep the stored id, but still learn this file's suffixes (tags)
+            var info = fromPath is null ? null : await ScraperClient.ResolveAsync(http, baseUrl, fromPath, cancellationToken).ConfigureAwait(false);
+            return new ScraperClient.IdInfo
+            {
+                CanonicalId = stored!,
+                Suffixes = info is not null && info.CanonicalId == stored ? info.Suffixes : new List<string>()
+            };
+        }
+
+        foreach (var candidate in new[] { fromPath, name, originalTitle })
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                continue;
+            }
+
+            var info = await ScraperClient.ResolveAsync(http, baseUrl, candidate, cancellationToken).ConfigureAwait(false);
+            if (info is not null && !string.IsNullOrWhiteSpace(info.CanonicalId))
+            {
+                return info;
+            }
+        }
+
+        return null;
+    }
 
     /// <inheritdoc />
     public async Task<MetadataResult<Movie>> GetMetadata(MovieInfo info, CancellationToken cancellationToken)
     {
+        var result = new MetadataResult<Movie>();
         var config = Plugin.Instance?.Configuration;
-        var id = GetLookupId(info);
-        if (config is null || string.IsNullOrWhiteSpace(config.ScraperBaseUrl) || id is null)
+        if (config is null || string.IsNullOrWhiteSpace(config.ScraperBaseUrl))
         {
-            return new MetadataResult<Movie>();
+            return result;
         }
 
-        using var http = clients.CreateClient();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        request.CancelAfter(TimeSpan.FromSeconds(Math.Max(5, config.TimeoutSeconds)));
+        using var http = CreateClient(clients, config);
         ScraperClient.Release? release;
+        ScraperClient.IdInfo? id;
         try
         {
-            release = await ScraperClient.GetReleaseAsync(http, config.ScraperBaseUrl, id, request.Token).ConfigureAwait(false);
-            if (release is null && config.ScrapeOnDemand
-                && await ScraperClient.ScrapeAsync(http, config.ScraperBaseUrl, id, request.Token).ConfigureAwait(false))
+            id = await ResolveAsync(http, config.ScraperBaseUrl, info.ProviderIds, info.Path, info.Name, info.OriginalTitle, cancellationToken).ConfigureAwait(false);
+            if (id is null)
             {
-                release = await ScraperClient.GetReleaseAsync(http, config.ScraperBaseUrl, id, request.Token).ConfigureAwait(false);
+                logger.LogDebug("Hana: no release id in {Path}", info.Path ?? info.Name);
+                return result;
             }
+
+            release = await ScraperClient.GetReleaseAsync(http, config.ScraperBaseUrl, id.CanonicalId, config.ScrapeOnDemand, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning("Hana metadata request timed out for {Id}", id);
-            return new MetadataResult<Movie>();
+            logger.LogWarning("Hana metadata request timed out for {Name}", info.Name);
+            return result;
         }
 
         if (release is null)
         {
-            return new MetadataResult<Movie>();
+            logger.LogInformation("Hana has no metadata for {Id}", id.CanonicalId);
+            return result;
         }
 
+        var releaseId = string.IsNullOrWhiteSpace(release.Id) ? id.CanonicalId : release.Id;
+        var title = FirstNonBlank(release.TitleEn, release.TitleOrig) ?? releaseId;
         var movie = new Movie
         {
-            Name = FirstNonBlank(release.TitleEn, release.TitleOrig) ?? info.Name ?? id,
+            Name = FormatTitle(config.TitleFormat, releaseId, title, release.TitleOrig),
             OriginalTitle = release.TitleOrig,
             Overview = FirstNonBlank(release.OverviewEn, release.OverviewOrig)
         };
-        movie.ProviderIds[ProviderKey] = string.IsNullOrWhiteSpace(release.Id) ? id : release.Id;
+        movie.ProviderIds[ProviderKey] = releaseId;
 
         var studio = FirstNonBlank(release.StudioLabel, release.StudioOrig);
         if (studio is not null)
@@ -85,27 +131,60 @@ public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetada
         }
 
         var date = ReleaseDate(release.ReleaseDate);
-        movie.PremiereDate = date;
-        movie.ProductionYear = date?.Year;
-        if (release.Genres is { Count: > 0 })
+        if (date is not null)
         {
-            movie.Genres = release.Genres.Select(genre => FirstNonBlank(genre.En, genre.Original))
-                .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            movie.PremiereDate = date;
+            movie.ProductionYear = date.Value.Year;
         }
 
-        var result = new MetadataResult<Movie> { Item = movie, HasMetadata = true };
-        if (release.People is { Count: > 0 })
+        if (!string.IsNullOrWhiteSpace(config.OfficialRating))
         {
-            foreach (var person in release.People.Where(person => !string.IsNullOrWhiteSpace(person.Name)))
+            movie.OfficialRating = config.OfficialRating;
+        }
+
+        movie.Genres = release.Genres
+            .Select(g => FirstNonBlank(g.En, g.Original))
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (config.AddTags)
+        {
+            var tags = new List<string>();
+            AddIf(tags, FirstNonBlank(release.LabelEn, release.Label), "Label: ");
+            AddIf(tags, FirstNonBlank(release.SeriesEn, release.Series), "Series: ");
+            foreach (var suffix in id.Suffixes)
             {
-                result.AddPerson(new PersonInfo
-                {
-                    Name = person.Name,
-                    Type = string.Equals(person.Role, "director", StringComparison.OrdinalIgnoreCase)
-                        ? PersonKind.Director
-                        : PersonKind.Actor
-                });
+                var label = release.Variants.FirstOrDefault(v => string.Equals(v.Suffix, suffix, StringComparison.OrdinalIgnoreCase))?.Label;
+                AddIf(tags, label ?? suffix, string.Empty);
             }
+
+            movie.Tags = tags.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        result.Item = movie;
+        result.HasMetadata = true;
+
+        var haveDirector = false;
+        foreach (var person in release.People.Where(p => !string.IsNullOrWhiteSpace(p.Name)))
+        {
+            var isDirector = string.Equals(person.Role, "director", StringComparison.OrdinalIgnoreCase);
+            haveDirector |= isDirector;
+            result.AddPerson(new PersonInfo
+            {
+                Name = config.PreferEnglishNames ? FirstNonBlank(person.NameEn, person.Name)! : person.Name!,
+                Type = isDirector ? PersonKind.Director : PersonKind.Actor
+            });
+        }
+
+        if (!haveDirector && !string.IsNullOrWhiteSpace(release.Director))
+        {
+            result.AddPerson(new PersonInfo { Name = release.Director, Type = PersonKind.Director });
+        }
+
+        if (release.Pending)
+        {
+            logger.LogInformation("Hana: translation for {Id} still pending; refresh later for English text", releaseId);
         }
 
         return result;
@@ -115,37 +194,36 @@ public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetada
     public async Task<IEnumerable<RemoteSearchResult>> GetSearchResults(MovieInfo info, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration;
-        var id = GetLookupId(info);
-        var query = id ?? info.Name;
-        if (config is null || string.IsNullOrWhiteSpace(config.ScraperBaseUrl) || string.IsNullOrWhiteSpace(query))
+        if (config is null || string.IsNullOrWhiteSpace(config.ScraperBaseUrl))
         {
             return [];
         }
 
-        using var http = clients.CreateClient();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        request.CancelAfter(TimeSpan.FromSeconds(Math.Max(5, config.TimeoutSeconds)));
+        using var http = CreateClient(clients, config);
         try
         {
+            var id = await ResolveAsync(http, config.ScraperBaseUrl, info.ProviderIds, null, info.Name, info.OriginalTitle, cancellationToken).ConfigureAwait(false);
             if (id is not null)
             {
-                var release = await ScraperClient.GetReleaseAsync(http, config.ScraperBaseUrl, id, request.Token).ConfigureAwait(false);
+                var release = await ScraperClient.GetReleaseAsync(http, config.ScraperBaseUrl, id.CanonicalId, config.ScrapeOnDemand, cancellationToken).ConfigureAwait(false);
                 if (release is not null)
                 {
-                    var result = SearchResult(string.IsNullOrWhiteSpace(release.Id) ? id : release.Id, release.TitleEn, release.TitleOrig, release.ReleaseDate);
-                    result.ImageUrl = release.Images?.Select(image => HanaImageProvider.GetImageUrl(config.ScraperBaseUrl, image))
-                        .OfType<string>().FirstOrDefault();
-                    return [result];
+                    return [ToSearchResult(config, release)];
                 }
             }
 
-            var matches = await ScraperClient.SearchAsync(http, config.ScraperBaseUrl, query, request.Token).ConfigureAwait(false);
-            return matches.Where(hit => !string.IsNullOrWhiteSpace(hit.Id))
-                .Select(hit => SearchResult(hit.Id, hit.TitleEn, hit.TitleOrig, hit.ReleaseDate)).ToArray();
+            var query = info.Name;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                return [];
+            }
+
+            var hits = await ScraperClient.SearchAsync(http, config.ScraperBaseUrl, query, cancellationToken).ConfigureAwait(false);
+            return hits.Where(h => !string.IsNullOrWhiteSpace(h.Id)).Select(h => ToSearchResult(config, h)).ToArray();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning("Hana search request timed out");
+            logger.LogWarning("Hana search timed out");
             return [];
         }
     }
@@ -154,44 +232,43 @@ public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetada
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken) =>
         HanaImageProvider.FetchImageAsync(clients, url, cancellationToken);
 
-    private RemoteSearchResult SearchResult(string id, string? englishTitle, string? originalTitle, string? releaseDate)
+    private RemoteSearchResult ToSearchResult(PluginConfiguration config, ScraperClient.Release release)
     {
-        var date = ReleaseDate(releaseDate);
+        var date = ReleaseDate(release.ReleaseDate);
+        var title = FirstNonBlank(release.TitleEn, release.TitleOrig) ?? release.Id;
         var result = new RemoteSearchResult
         {
-            Name = FirstNonBlank(englishTitle, originalTitle) ?? id,
+            Name = FormatTitle(config.TitleFormat, release.Id, title, release.TitleOrig),
             SearchProviderName = Name,
             PremiereDate = date,
-            ProductionYear = date?.Year
+            ProductionYear = date?.Year,
+            Overview = FirstNonBlank(release.OverviewEn, release.OverviewOrig),
+            ImageUrl = HanaImageProvider.PickUrl(config.ScraperBaseUrl, release.Images, "poster")
         };
-        result.ProviderIds[ProviderKey] = id;
+        result.ProviderIds[ProviderKey] = release.Id;
         return result;
     }
 
-    private static string? GetLookupId(MovieInfo info) =>
-        TryGetProviderId(info.ProviderIds, out var id)
-            ? id
-            : ExtractId(info.Name) ?? ExtractId(info.OriginalTitle) ?? ExtractId(info.Path);
-
-    private static string? ExtractId(string? value)
+    internal static string FormatTitle(string? format, string id, string title, string? original)
     {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
+        var f = string.IsNullOrWhiteSpace(format) ? "{title}" : format;
+        return f.Replace("{id}", id, StringComparison.OrdinalIgnoreCase)
+            .Replace("{title_orig}", original ?? title, StringComparison.OrdinalIgnoreCase)
+            .Replace("{title}", title, StringComparison.OrdinalIgnoreCase)
+            .Trim();
+    }
 
-        var match = IdRegex.Match(value);
-        if (!match.Success)
+    private static void AddIf(List<string> tags, string? value, string prefix)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
         {
-            return null;
+            tags.Add(prefix + value.Trim());
         }
-
-        var studio = match.Groups["studio"].Value.ToUpperInvariant();
-        return $"{(studio.StartsWith("FC2", StringComparison.Ordinal) ? "FC2-PPV" : studio)}-{match.Groups["number"].Value}";
     }
 
     private static DateTime? ReleaseDate(string? value) =>
-        DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date)
+        DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date)
             ? date
             : null;
 

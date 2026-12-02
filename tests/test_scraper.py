@@ -1,15 +1,14 @@
-"""Test suite for the JAV Metadata Scraper.
+"""Test suite for Hana (stdlib unittest + the runtime deps).
 
-Standard library only (``unittest``) so it runs anywhere Python 3.10+ does:
+    python -m unittest discover -s tests -v
 
-    python3 -m unittest discover -s tests -v        # from the project root
-    python3 -m unittest tests.test_scraper -v       # single module
-
-The API test is skipped automatically when FastAPI/Pydantic are not installed
-(e.g. on the other chat's shell, which has no third-party packages yet).
+No network: providers are tested against HTML/JSON fixtures, LocalAI is
+replaced by an ``httpx.MockTransport`` and image downloads by fakes.
 """
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import os
 import sys
@@ -17,19 +16,34 @@ import tempfile
 import unittest
 from unittest import mock
 
-# Make the project root importable when run as a plain script.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from javscraper import models  # noqa: E402
+import httpx  # noqa: E402
+
+from javscraper.antibot import classify  # noqa: E402
 from javscraper.config import Config, load  # noqa: E402
-from javscraper.models import (  # noqa: E402
-    CanonicalId,
-    ProviderResult,
-    RawRecord,
-    Verdict,
-    text_hash,
-)
-from javscraper.versions import find_in_text, matches, normalize  # noqa: E402
+from javscraper.db import Database  # noqa: E402
+from javscraper.merge import merge_results  # noqa: E402
+from javscraper.models import (CanonicalId, ProviderResult, RawRecord,  # noqa: E402
+                               Verdict, has_cjk, text_hash)
+from javscraper.providers.base import iso_date, minutes, strip_id_prefix  # noqa: E402
+from javscraper.versions import extract, find_in_text, matches, normalize  # noqa: E402
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def tmp_config() -> Config:
+    cfg = Config()
+    d = tempfile.mkdtemp()
+    cfg.storage.sqlite_path = os.path.join(d, "t.db")
+    cfg.images.dir = os.path.join(d, "posters")
+    cfg.translate.llm_base_url = "http://localai.test/v1"
+    cfg.translate.backfill_interval = 0
+    cfg.browser.enabled = False
+    cfg.providers.use_browser = False
+    return cfg
 
 
 def _ok(provider: str, cid: str, **kw) -> ProviderResult:
@@ -38,452 +52,613 @@ def _ok(provider: str, cid: str, **kw) -> ProviderResult:
 
 
 # ---------------------------------------------------------------------------
-# versions.py
+# ids & suffixes
 # ---------------------------------------------------------------------------
-class TestNormalize(unittest.TestCase):
-    def test_plain(self):
+class TestIds(unittest.TestCase):
+    CASES = {
+        "SSNI-672": ("SSNI-672", ()),
+        "ssni672": ("SSNI-672", ()),
+        "SSNI.672": ("SSNI-672", ()),
+        "SSNI_672": ("SSNI-672", ()),
+        "ssni00672": ("SSNI-672", ()),
+        "SSNI-672-4K": ("SSNI-672", ("4K",)),
+        "SSNI-6724K": ("SSNI-672", ("4K",)),
+        "SSNI-672 4K": ("SSNI-672", ("4K",)),
+        "SSNI-672_4K.mp4": ("SSNI-672", ("4K",)),
+        "SSNI-672-U": ("SSNI-672", ("U",)),
+        "SSNI-672U": ("SSNI-672", ("U",)),
+        "SSNI-672-UC": ("SSNI-672", ("UC",)),
+        "SSNI-672-C": ("SSNI-672", ("C",)),
+        "SSNI-672-LTX": ("SSNI-672", ("LTX",)),
+        "SSNI-672LTX": ("SSNI-672", ("LTX",)),
+        "SSNI-672U4K": ("SSNI-672", ("U", "4K")),
+        "SSNI-672-LTX-4K": ("SSNI-672", ("LTX", "4K")),
+        "ssni672ltx4k": ("SSNI-672", ("LTX", "4K")),
+        "SSNI-672UNC": ("SSNI-672", ("U",)),
+        "STARS-123-uncensored-leak": ("STARS-123", ("U", "LEAK")),
+        "hhd800.com@SSNI-672-U.mp4": ("SSNI-672", ("U",)),
+        "[Thz.la]ssni-672.mp4": ("SSNI-672", ()),
+        "[JP] SSNI 672 [Subs].mp4": ("SSNI-672", ()),
+        "SSNI-672 1080p x265 AAC.mkv": ("SSNI-672", ()),
+        "/mnt/user/JAV/SSNI-672/movie.mp4": ("SSNI-672", ()),
+        "FC2-PPV-1234567": ("FC2-PPV-1234567", ()),
+        "fc2ppv1234567": ("FC2-PPV-1234567", ()),
+        "FC2-1234567-U": ("FC2-PPV-1234567", ("U",)),
+        "HEYZO-1234": ("HEYZO-1234", ()),
+        "123456-789": ("123456-789", ()),
+        "123456_789-U": ("123456_789", ("U",)),
+        "300MIUM-123": ("300MIUM-123", ()),
+        "IPX-1234": ("IPX-1234", ()),
+        "SSIS-001": ("SSIS-001", ()),
+    }
+
+    def test_table(self):
+        for raw, (base, suffixes) in self.CASES.items():
+            with self.subTest(raw=raw):
+                cid = normalize(raw)
+                self.assertEqual(cid.base_id, base)
+                self.assertEqual(cid.suffixes, suffixes)
+
+    def test_parts(self):
+        self.assertEqual(extract("SSNI-672-cd2.mp4").part, "2")
+        self.assertEqual(extract("SSNI-672-pt1.mkv").part, "1")
+
+    def test_rejects(self):
+        for raw in ("", "nothing here", "DDP5.1 audio", "movie.mp4"):
+            with self.subTest(raw=raw):
+                self.assertFalse(matches(raw))
+        with self.assertRaises(ValueError):
+            normalize("")
+
+    def test_full_and_find(self):
+        self.assertEqual(normalize("SSNI-672U4K").full(), "SSNI-672U4K")
+        self.assertEqual(find_in_text("hhd800.com@SSNI-672-U.mp4"), "SSNI-672U")
+        self.assertIsNone(find_in_text("holiday video.mp4"))
+
+    def test_canonicalid_parts(self):
+        cid = CanonicalId.parse("ssni-672")
+        self.assertEqual((cid.studio, cid.number), ("SSNI", "672"))
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+class TestHelpers(unittest.TestCase):
+    def test_dates_and_minutes(self):
+        self.assertEqual(iso_date("2020/01/18"), "2020-01-18")
+        self.assertEqual(iso_date("2020年1月8日"), "2020-01-08")
+        self.assertIsNone(iso_date("----"))
+        self.assertEqual(minutes("120分"), "120")
+        self.assertEqual(minutes("02:00:00"), "120")
+        self.assertEqual(minutes("7200 sec"), "120")
+
+    def test_strip_id_prefix(self):
         cid = normalize("SSNI-672")
-        self.assertEqual(cid.base_id, "SSNI-672")
-        self.assertEqual(cid.suffixes, ())
+        self.assertEqual(strip_id_prefix("SSNI-672 新人NO.1", cid), "新人NO.1")
+        self.assertEqual(strip_id_prefix("【SSNI672】 Title", cid), "Title")
+        self.assertEqual(strip_id_prefix("Plain Title", cid), "Plain Title")
 
-    def test_lowercase_no_separator(self):
-        cid = normalize("ssni672")
-        self.assertEqual(cid.base_id, "SSNI-672")
+    def test_has_cjk(self):
+        self.assertTrue(has_cjk("巨乳"))
+        self.assertTrue(has_cjk("ハイビジョン"))
+        self.assertFalse(has_cjk("Big Tits"))
 
-    def test_dotted(self):
-        cid = normalize("SSNI.672")
-        self.assertEqual(cid.base_id, "SSNI-672")
-
-    def test_suffix_uncensored(self):
-        cid = normalize("SSNI-672U")
-        self.assertEqual(cid.base_id, "SSNI-672")
-        self.assertEqual(cid.suffixes, ("U",))
-
-    def test_suffix_4k(self):
-        cid = normalize("SSNI-6724K")
-        self.assertEqual(cid.base_id, "SSNI-672")
-        self.assertEqual(cid.suffixes, ("4K",))
-
-    def test_stacked_suffixes(self):
-        cid = normalize("SSNI-672U4K")
-        self.assertEqual(cid.base_id, "SSNI-672")
-        self.assertEqual(cid.suffixes, ("U", "4K"))
-        self.assertEqual(cid.full(), "SSNI-672U4K")
-
-    def test_stacked_suffixes_lowercase(self):
-        cid = normalize("ssni672ltx4k")
-        self.assertEqual(cid.base_id, "SSNI-672")
-        self.assertEqual(cid.suffixes, ("LTX", "4K"))
-
-    def test_unc_suffix(self):
-        cid = normalize("SSNI-672UNC")
-        self.assertEqual(cid.base_id, "SSNI-672")
-        self.assertEqual(cid.suffixes, ("UNC",))
-
-    def test_fc2_ppv(self):
-        cid = normalize("FC2-PPV-1234567")
-        self.assertEqual(cid.base_id, "FC2-PPV-1234567")
-        self.assertEqual(cid.suffixes, ())
-
-    def test_fc2_compact(self):
-        cid = normalize("fc2ppv-1234567")
-        self.assertEqual(cid.base_id, "FC2PPV-1234567")
-
-    def test_suffix_does_not_swallow_number(self):
-        # a bare "4" suffix must not be treated as the suffix "4K"
-        cid = normalize("SSNI-6724")
-        self.assertEqual(cid.base_id, "SSNI-6724")
-        self.assertEqual(cid.suffixes, ())
-
-    def test_canonicalid_parse_roundtrip(self):
-        cid = CanonicalId.parse("SSNI-672U4K")
-        self.assertEqual(cid.value, "SSNI-672")
-        self.assertEqual(cid.full(), "SSNI-672U4K")
-
-    def test_rejects_no_number(self):
-        with self.assertRaises(ValueError):
-            normalize("SSNI")
-
-    def test_rejects_no_studio(self):
-        with self.assertRaises(ValueError):
-            normalize("12345")
-
-    def test_rejects_empty(self):
-        with self.assertRaises(ValueError):
-            normalize("   ")
+    def test_text_hash(self):
+        self.assertEqual(text_hash("a", "ja"), text_hash("a", "ja"))
+        self.assertNotEqual(text_hash("a", "ja"), text_hash("a", "zh"))
 
 
-class TestMatches(unittest.TestCase):
-    def test_true(self):
-        self.assertTrue(matches("SSNI-672"))
-        self.assertTrue(matches("ssni672u"))
+class TestClassify(unittest.TestCase):
+    M = ("driver-verify",)
 
-    def test_false(self):
-        self.assertFalse(matches("hello world"))
-        self.assertFalse(matches(""))
+    def test_basic(self):
+        self.assertIs(classify(200, "https://x/a", b"<html>ok</html>", challenge_markers=self.M), Verdict.SUCCESS)
+        self.assertIs(classify(404, "https://x/a", b"", challenge_markers=self.M), Verdict.NOT_FOUND)
+        self.assertIs(classify(429, "https://x/a", b"", challenge_markers=self.M), Verdict.SOFT_BLOCK)
+        self.assertIs(classify(503, "https://x/a", b"", challenge_markers=self.M), Verdict.SOFT_BLOCK)
+        self.assertIs(classify(200, "https://x/doc/driver-verify?r=1", b"", challenge_markers=self.M),
+                      Verdict.CHALLENGE)
 
-
-class TestFindInText(unittest.TestCase):
-    def test_in_filename(self):
-        self.assertEqual(
-            find_in_text("[JP] SSNI-672U4K [Subs] x264.mp4"), "SSNI-672U4K")
-
-    def test_space_separated(self):
-        self.assertEqual(find_in_text("SSNI 672 remastered.mp4"), "SSNI-672")
-
-    def test_lowercase_in_text(self):
-        self.assertEqual(find_in_text("found ssni.672 today"), "SSNI-672")
-
-    def test_nothing(self):
-        self.assertIsNone(find_in_text("no release id in here"))
+    def test_geo(self):
+        v = classify(200, "https://www.dmm.co.jp/top/-/error/area/", b"",
+                     challenge_markers=(), geo_markers=("/error/area",))
+        self.assertIs(v, Verdict.GEO_BLOCK)
 
 
 # ---------------------------------------------------------------------------
-# models.py
+# provider parsers (fixtures)
 # ---------------------------------------------------------------------------
-class TestRawRecordMerge(unittest.TestCase):
-    def test_self_wins_on_scalars(self):
-        a = RawRecord(provider="p1", canonical_id="SSNI-672", title_original="A",
-                      release_date=None)
-        b = RawRecord(provider="p2", canonical_id="SSNI-672", title_original="B",
-                      release_date="2024-05-01")
-        out = a.merged(b)
-        self.assertEqual(out.title_original, "A")
-        self.assertEqual(out.release_date, "2024-05-01")
+JAVBUS_JA = """<html><head><title>SSNI-672 新人テスト作品 - JavBus</title></head><body>
+<div class="container"><h3>SSNI-672 新人テスト作品</h3>
+<div class="row movie"><div class="col-md-9 screencap">
+<a class="bigImage" href="/pics/cover/7f8g_b.jpg"><img src="/pics/cover/7f8g_b.jpg"></a></div>
+<div class="col-md-3 info">
+<p><span class="header">品番:</span> <span style="color:#CC0000;">SSNI-672</span></p>
+<p><span class="header">発売日:</span> 2020-01-18</p>
+<p><span class="header">収録時間:</span> 120分</p>
+<p><span class="header">監督:</span> <a href="https://www.javbus.com/ja/director/abc">紋℃</a></p>
+<p><span class="header">メーカー:</span> <a href="https://www.javbus.com/ja/studio/7q">エスワン ナンバーワンスタイル</a></p>
+<p><span class="header">レーベル:</span> <a href="https://www.javbus.com/ja/label/9x">S1 NO.1 STYLE</a></p>
+<p class="header">ジャンル:</p>
+<p><span class="genre"><label><input type="checkbox" value="4"><a href="https://www.javbus.com/ja/genre/4">巨乳</a></label></span>
+<span class="genre"><label><input type="checkbox" value="e"><a href="https://www.javbus.com/ja/genre/e">ハイビジョン</a></label></span>
+<span class="genre"><label><input type="checkbox" value="zz"><a href="https://www.javbus.com/ja/genre/zz">珍しいタグ</a></label></span></p>
+<p class="star-show"><span class="header">出演者</span>:</p>
+<p><span class="genre" onmouseover="hoverdiv(event,'okq')"><a href="https://www.javbus.com/ja/star/okq">三上悠亜</a></span></p>
+</div></div></div></body></html>"""
 
-    def test_genres_union_with_en_fill(self):
-        a = RawRecord(provider="p1", canonical_id="X",
-                      genres=[{"original": "ドラマ", "lang": "ja"}])
-        b = RawRecord(provider="p2", canonical_id="X",
-                      genres=[{"original": "ドラマ", "lang": "ja", "en": "Drama"},
-                              {"original": "OL", "lang": "ja", "en": "Office Lady"}])
-        out = a.merged(b)
-        self.assertEqual(len(out.genres), 2)
-        d = out.genres[0]
-        self.assertEqual(d["original"], "ドラマ")
-        self.assertEqual(d["en"], "Drama")
+JAVBUS_EN = JAVBUS_JA.replace("新人テスト作品", "Rookie Test Title").replace(
+    ">巨乳<", ">Big Tits<").replace(">ハイビジョン<", ">High Definition<").replace(
+    ">三上悠亜<", ">Yua Mikami<").replace("品番", "ID").replace("発売日", "Release Date").replace(
+    "エスワン ナンバーワンスタイル", "S1 NO.1 STYLE")
 
-    def test_people_union_by_name(self):
-        a = RawRecord(provider="p1", canonical_id="X",
-                      people=[{"name": "Aoi Yuu", "role": "actor"}])
-        b = RawRecord(provider="p2", canonical_id="X",
-                      people=[{"name": "Aoi Yuu", "role": "actor"},
-                              {"name": "Tanaka", "role": "director"}])
-        out = a.merged(b)
-        self.assertEqual([p["name"] for p in out.people], ["Aoi Yuu", "Tanaka"])
 
-    def test_text_hash_stable_and_lang_scoped(self):
-        h1 = text_hash("ドラマ", "ja")
-        h2 = text_hash("ドラマ", "ja")
-        h3 = text_hash("Drama", "en")
-        self.assertEqual(h1, h2)
-        self.assertNotEqual(h1, h3)
+class TestJavBus(unittest.TestCase):
+    def setUp(self):
+        from javscraper.providers.javbus import JavBusProvider
+        self.p = JavBusProvider(fetcher=mock.Mock())
+
+    def test_parse(self):
+        cid = normalize("SSNI-672")
+        r = self.p.parse(cid, JAVBUS_JA.encode(), "https://www.javbus.com/ja/SSNI-672")
+        self.assertTrue(r.ok)
+        rec = r.record
+        self.assertEqual(rec.title_original, "新人テスト作品")
+        self.assertEqual(rec.release_date, "2020-01-18")
+        self.assertEqual(rec.runtime, "120")
+        self.assertEqual(rec.studio_original, "エスワン ナンバーワンスタイル")
+        self.assertEqual(rec.label, "S1 NO.1 STYLE")
+        self.assertEqual([g["original"] for g in rec.genres], ["巨乳", "ハイビジョン", "珍しいタグ"])
+        self.assertIn("三上悠亜", [p["name"] for p in rec.people])
+        self.assertEqual(rec.images[0]["url"], "https://www.javbus.com/pics/cover/7f8g_b.jpg")
+        self.assertEqual(rec.images[1]["url"], "https://www.javbus.com/pics/thumb/7f8g.jpg")
+
+    def test_wrong_id_rejected(self):
+        self.assertIsNone(self.p.parse(normalize("ABP-123"), JAVBUS_JA.encode(), "u"))
+
+    def test_english_join_by_slug(self):
+        from javscraper.providers import javbus
+
+        async def fake_super_fetch(self_, cid):
+            return self.p.parse(cid, JAVBUS_JA.encode(), "https://www.javbus.com/ja/SSNI-672")
+
+        fetcher = mock.Mock()
+
+        async def get_page(*a, **k):
+            return Verdict.SUCCESS, JAVBUS_EN.encode(), "https://www.javbus.com/en/SSNI-672", 1
+        fetcher.get_page = get_page
+        self.p.fetcher = fetcher
+        with mock.patch.object(javbus.Provider, "fetch", fake_super_fetch):
+            r = run(self.p.fetch(normalize("SSNI-672")))
+        en = {g["original"]: g.get("en") for g in r.record.genres}
+        self.assertEqual(en["巨乳"], "Big Tits")
+        self.assertIsNone(en["珍しいタグ"])
+        self.assertEqual(r.record.title_en, "Rookie Test Title")
+        actor = [p for p in r.record.people if p["role"] == "actor"][0]
+        self.assertEqual(actor["name_en"], "Yua Mikami")
+        self.assertEqual(r.record.raw["en"]["studio_original"], "S1 NO.1 STYLE")
+
+
+FANZA_HTML = """<html><head><meta property="og:description" content="大人気女優のデビュー作。"></head><body>
+<h1 id="title" class="item fn">SSNI-672 新人NO.1</h1>
+<table class="mg-b20">
+<tr><td class="nw">配信開始日：</td><td>2020/01/18</td></tr>
+<tr><td class="nw">収録時間：</td><td>120分</td></tr>
+<tr><td class="nw">出演者：</td><td><span id="performer"><a href="/x">三上悠亜</a></span></td></tr>
+<tr><td class="nw">監督：</td><td><a>紋℃</a></td></tr>
+<tr><td class="nw">シリーズ：</td><td>----</td></tr>
+<tr><td class="nw">メーカー：</td><td><a>エスワン ナンバーワンスタイル</a></td></tr>
+<tr><td class="nw">ジャンル：</td><td><a>巨乳</a> <a>単体作品</a></td></tr>
+<tr><td class="nw">品番：</td><td>ssni00672</td></tr>
+</table>
+<div class="mg-b20 lh4"><p class="mg-b20">ずっと会いたかった。※配信方法によって収録内容が異なる場合があります。</p></div>
+<a name="package-image" href="https://pics.dmm.co.jp/digital/video/ssni00672/ssni00672pl.jpg">x</a>
+</body></html>"""
+
+
+class TestFanza(unittest.TestCase):
+    def test_cid(self):
+        from javscraper.providers.fanza import cid_matches, guess_cid, jacket_urls
+        cid = normalize("SSNI-672")
+        self.assertEqual(guess_cid(cid), "ssni00672")
+        self.assertTrue(cid_matches("ssni00672", cid))
+        self.assertTrue(cid_matches("1ssni00672", cid))
+        self.assertTrue(cid_matches("h_1133ssni00672", cid))
+        self.assertFalse(cid_matches("ssni00673", cid))
+        self.assertFalse(cid_matches("xssni006720", cid))
+        self.assertIsNone(guess_cid(normalize("FC2-PPV-1234567")))
+        self.assertTrue(jacket_urls("ssni00672")[0]["url"].endswith("ssni00672pl.jpg"))
+
+    def test_parse_html(self):
+        from javscraper.providers.fanza import FanzaProvider
+        p = FanzaProvider(fetcher=mock.Mock())
+        r = p.parse(normalize("SSNI-672"), FANZA_HTML.encode(), "https://www.dmm.co.jp/x")
+        rec = r.record
+        self.assertEqual(rec.title_original, "新人NO.1")
+        self.assertEqual(rec.release_date, "2020-01-18")
+        self.assertIsNone(rec.series)
+        self.assertEqual([g["original"] for g in rec.genres], ["巨乳", "単体作品"])
+        self.assertEqual(rec.overview_original, "ずっと会いたかった。")
+        self.assertEqual(rec.images[0]["kind"], "cover")
+
+    def test_api_record(self):
+        from javscraper.providers.fanza import FanzaProvider
+        p = FanzaProvider(fetcher=mock.Mock())
+        item = {"content_id": "ssni00672", "title": "新人NO.1", "date": "2020-01-18 10:00:00",
+                "volume": "120", "imageURL": {"large": "https://pics.dmm.co.jp/x/ssni00672pl.jpg"},
+                "iteminfo": {"genre": [{"name": "巨乳"}], "maker": [{"name": "エスワン"}],
+                             "actress": [{"name": "三上悠亜", "ruby": "みかみゆあ"}]}}
+        rec = p._rec_from_api(normalize("SSNI-672"), item)
+        self.assertEqual(rec.people[0]["reading"], "みかみゆあ")
+        self.assertEqual(rec.studio_original, "エスワン")
+        self.assertEqual(rec.runtime, "120")
+
+
+class TestThePornDB(unittest.TestCase):
+    def test_record_and_match(self):
+        from javscraper.providers.theporndb import ThePornDBProvider
+        node = {"title": "SSNI-672 Rookie Debut", "date": "2020-01-18", "duration": 7200,
+                "tags": [{"name": "Big Tits"}], "site": {"name": "S1"},
+                "performers": [{"name": "Yua", "parent": {"name": "Yua Mikami"}}],
+                "posters": {"large": "https://cdn/p.jpg"}, "background": {"full": "https://cdn/b.jpg"}}
+        cid = normalize("SSNI-672")
+        self.assertTrue(ThePornDBProvider._is_match(node, cid))
+        self.assertFalse(ThePornDBProvider._is_match({"title": "ABP-123"}, cid))
+        rec = ThePornDBProvider(fetcher=mock.Mock())._record(cid, node)
+        self.assertEqual(rec.title_en, "Rookie Debut")
+        self.assertEqual(rec.runtime, "120")
+        self.assertEqual(rec.people[0]["name_en"], "Yua Mikami")
+        self.assertEqual({i["kind"] for i in rec.images}, {"poster", "cover"})
+
+    def test_no_token_skips(self):
+        from javscraper.providers.theporndb import ThePornDBProvider
+        r = run(ThePornDBProvider(fetcher=mock.Mock()).fetch(normalize("SSNI-672")))
+        self.assertIs(r.verdict, Verdict.NOT_FOUND)
+
+
+class TestJavFree(unittest.TestCase):
+    def test_parse(self):
+        from javscraper.providers.javfree import JavFreeProvider
+        html = """<html><body><article><h1 class="entry-title">FC2-PPV-1234567 素人ちゃん</h1>
+        <div class="entry-content"><img src="https://img.example/cover.jpg"></div>
+        <a rel="tag" href="/t/1">巨乳</a><a rel="tag" href="/t/2">FC2</a></article>
+        <time datetime="2023-04-05T10:00:00"></time></body></html>"""
+        r = JavFreeProvider(fetcher=mock.Mock()).parse(
+            normalize("FC2-PPV-1234567"), html.encode(), "https://javfree.me/1")
+        self.assertEqual(r.record.title_original, "素人ちゃん")
+        self.assertEqual([g["original"] for g in r.record.genres], ["巨乳"])
+        self.assertEqual(r.record.release_date, "2023-04-05")
 
 
 # ---------------------------------------------------------------------------
-# merge.py
+# merge
 # ---------------------------------------------------------------------------
-class TestMergeResults(unittest.TestCase):
-    def _candidates(self):
-        p1 = _ok("javbus", "SSNI-672",
-                 title_original="タイトル", title_lang="ja",
-                 release_date="2024-05-01",
-                 genres=[{"original": "ドラマ", "lang": "ja"},
-                         {"original": "OL", "lang": "ja", "en": "Office Lady"}],
-                 people=[{"name": "Aoi Yuu", "role": "actor"}],
-                 images=[{"kind": "poster", "url": "http://x/p.jpg"}])
-        p2 = _ok("fanza", "SSNI-672",
-                 title_original="タイトル 別",
-                 genres=[{"original": "ドラマ", "lang": "ja", "en": "Drama"},
-                         {"original": "2人", "lang": "ja"}],
-                 people=[{"name": "Tanaka", "role": "director"}],
-                 images=[{"kind": "banner", "url": "http://y/b.jpg"}])
-        return [p1, p2]
+class TestMerge(unittest.TestCase):
+    def test_priority_union_provenance(self):
+        a = _ok("fanza", "X-1", title_original="A", genres=[{"original": "巨乳", "lang": "ja"}],
+                images=[{"kind": "cover", "url": "u1"}])
+        b = _ok("javbus", "X-1", title_original="B", release_date="2020-01-01",
+                genres=[{"original": "巨乳", "lang": "ja", "en": "Big Tits"}, {"original": "ドラマ", "lang": "ja"}],
+                images=[{"kind": "cover", "url": "u2"}])
+        m, prov = merge_results([a, b])
+        self.assertEqual(m.title_original, "A")
+        self.assertEqual(prov["title"], "fanza")
+        self.assertEqual(prov["release_date"], "javbus")
+        self.assertEqual(m.genres[0]["en"], "Big Tits")
+        self.assertEqual(len(m.genres), 2)
+        self.assertEqual([i["url"] for i in m.images], ["u1", "u2"])
 
-    def test_priority_first_wins(self):
-        merged, prov = self._merge()
-        self.assertEqual(merged.title_original, "タイトル")
-        self.assertEqual(prov["title"], "javbus")
-        self.assertEqual(merged.release_date, "2024-05-01")
-
-    def test_lists_unioned(self):
-        merged, _ = self._merge()
-        genres = {g["original"] for g in merged.genres}
-        self.assertEqual(genres, {"ドラマ", "OL", "2人"})
-        names = {p["name"] for p in merged.people}
-        self.assertEqual(names, {"Aoi Yuu", "Tanaka"})
-        kinds = {i["kind"] for i in merged.images}
-        self.assertEqual(kinds, {"poster", "banner"})
-
-    def test_drama_en_filled_from_second(self):
-        merged, _ = self._merge()
-        drama = next(g for g in merged.genres if g["original"] == "ドラマ")
-        self.assertEqual(drama["en"], "Drama")
-
-    def test_per_item_provenance(self):
-        merged, _ = self._merge()
-        drama = next(g for g in merged.genres if g["original"] == "ドラマ")
-        self.assertEqual(drama.get("_provider"), "javbus")
-        ol = next(g for g in merged.genres if g["original"] == "2人")
-        self.assertEqual(ol.get("_provider"), "fanza")
-
-    def test_skip_non_ok(self):
-        bad = ProviderResult(verdict=Verdict.ERROR, canonical_id="SSNI-672",
-                             error="boom")
-        merged, prov = self._merge([bad, self._candidates()[1]])
-        self.assertIsNotNone(merged)
-        self.assertEqual(merged.title_original, "タイトル 別")
+    def test_images_only_provider_cannot_carry_release(self):
+        imgs = _ok("fanza", "X-1", images=[{"kind": "cover", "url": "u"}])
+        self.assertEqual(merge_results([imgs]), (None, {}))
+        m, _ = merge_results([imgs, _ok("javbus", "X-1", title_original="T")])
+        self.assertEqual(m.images[0]["url"], "u")
 
     def test_all_failed(self):
-        bad = ProviderResult(verdict=Verdict.ERROR, canonical_id="SSNI-672")
-        merged, prov = self._merge([bad])
-        self.assertIsNone(merged)
-        self.assertEqual(prov, {})
-
-    def _merge(self, cands=None):
-        from javscraper.merge import merge_results
-        return merge_results(cands or self._candidates())
+        bad = ProviderResult(verdict=Verdict.ERROR, canonical_id="X")
+        self.assertEqual(merge_results([bad]), (None, {}))
 
 
 # ---------------------------------------------------------------------------
-# config.py
+# translation (mock LocalAI)
+# ---------------------------------------------------------------------------
+def mock_localai(answers: dict | None = None, models=("Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M",),
+                 calls: list | None = None):
+    """A fake LocalAI: answers by looking for known source strings."""
+    answers = answers or {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": m} for m in models]})
+        body = json.loads(request.content)
+        prompt = body["messages"][-1]["content"]
+        if calls is not None:
+            calls.append(body)
+        if "JSON object" in prompt:
+            tags = json.loads(prompt.rsplit("\n\n", 1)[1])
+            out = {t: answers.get(t, "Rare Tag") for t in tags}
+            content = "<think>hmm</think>```json\n" + json.dumps(out, ensure_ascii=False) + "\n```"
+        else:
+            text = prompt.rsplit("\n\n", 1)[1].split("\n(reading")[0]
+            content = answers.get(text, "Translated: " + text.encode("unicode_escape").decode()[:20])
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+    return httpx.MockTransport(handler)
+
+
+def make_translator(cfg, db, transport):
+    from javscraper.translate import Translator
+    t = Translator(cfg.translate, db, root_cfg=cfg)
+    t._client = httpx.AsyncClient(base_url=cfg.translate.llm_base_url, transport=transport)
+    return t
+
+
+class TestTranslator(unittest.TestCase):
+    def setUp(self):
+        self.cfg = tmp_config()
+        self.db = Database(self.cfg.storage)
+
+    def test_dictionary_first(self):
+        calls = []
+        t = make_translator(self.cfg, self.db, mock_localai(calls=calls))
+        out = run(t.translate_genres(["巨乳", "Big Tits"]))
+        self.assertEqual(out, {"巨乳": "Big Tits", "Big Tits": "Big Tits"})
+        self.assertEqual(calls, [])
+
+    def test_genre_batch_llm_and_cache(self):
+        calls = []
+        t = make_translator(self.cfg, self.db, mock_localai({"珍しいタグ": "Rare Tag"}, calls=calls))
+        self.assertEqual(run(t.translate_genres(["珍しいタグ"])), {"珍しいタグ": "Rare Tag"})
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("system", [m["role"] for m in calls[0]["messages"]])
+        self.assertEqual(run(t.translate_genres(["珍しいタグ"])), {"珍しいタグ": "Rare Tag"})
+        self.assertEqual(len(calls), 1)  # cached
+
+    def test_title_and_cjk_rejection(self):
+        t = make_translator(self.cfg, self.db, mock_localai({"新人NO.1": "Rookie No.1",
+                                                             "失敗": "まだ日本語"}))
+        self.assertEqual(run(t.translate("新人NO.1")), "Rookie No.1")
+        self.assertIsNone(run(t.translate("失敗")))   # model kept answering in Japanese
+        self.assertEqual(run(t.translate("Already English")), "Already English")
+
+    def test_llm_down_returns_none(self):
+        def boom(request):
+            raise httpx.ConnectError("down")
+        t = make_translator(self.cfg, self.db, httpx.MockTransport(boom))
+        self.assertIsNone(run(t.translate("新人")))
+        self.assertGreaterEqual(t.stats["llm_failures"], 1)
+
+    def test_pick_model(self):
+        from javscraper.translate import pick_model
+        want = "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M"
+        self.assertEqual(pick_model(want, [want, "other"]), want)
+        self.assertEqual(pick_model(want, ["gemma4-12b-qat-uncensored-hauhaucs-balanced-q4_k_m.gguf", "x"]),
+                         "gemma4-12b-qat-uncensored-hauhaucs-balanced-q4_k_m.gguf")
+        self.assertEqual(pick_model(want, ["llama-3", "gemma4-12b-balanced"]), "gemma4-12b-balanced")
+
+    def test_clean_output(self):
+        from javscraper.translate import _clean_output, _extract_json
+        self.assertEqual(_clean_output("<think>x</think>Translation: \"Hello\""), "Hello")
+        self.assertEqual(_extract_json("```json\n{\"a\": \"b\"}\n```"), {"a": "b"})
+
+
+# ---------------------------------------------------------------------------
+# images
+# ---------------------------------------------------------------------------
+def jpeg(w, h, color=(200, 30, 30)) -> bytes:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.effect_noise((w, h), 64).convert("RGB").save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+class FakeHttp:
+    def __init__(self, files: dict):
+        self.files = files
+        self.calls = []
+
+    async def download(self, provider, url, headers=None):
+        self.calls.append(url)
+        if url not in self.files:
+            raise httpx.HTTPStatusError("404", request=None, response=None)
+        return self.files[url], url
+
+
+class TestImages(unittest.TestCase):
+    def setUp(self):
+        self.cfg = tmp_config()
+        self.db = Database(self.cfg.storage)
+
+    def _store(self, files, images):
+        from javscraper.images import ImageStore
+        fetcher = mock.Mock()
+        fetcher.http = FakeHttp(files)
+        store = ImageStore(fetcher, self.db, self.cfg.images)
+        rec = RawRecord(provider="x", canonical_id="SSNI-672", images=images)
+        return run(store.store(rec)), fetcher.http
+
+    def test_largest_cover_and_crop(self):
+        files = {"small": jpeg(400, 269), "big": jpeg(800, 538), "thumb": jpeg(147, 200)}
+        imgs, _ = self._store(files, [
+            {"kind": "cover", "url": "small"}, {"kind": "cover", "url": "missing", "optional": True},
+            {"kind": "cover", "url": "big"}, {"kind": "thumb", "url": "thumb"}])
+        by = {i["kind"]: i for i in imgs}
+        self.assertEqual((by["fanart"]["width"], by["fanart"]["height"]), (800, 538))
+        self.assertEqual((by["poster"]["width"], by["poster"]["height"]), (379, 538))
+        self.assertTrue(os.path.exists(by["poster"]["path"]))
+        self.assertTrue(by["poster"]["path"].endswith("SSNI-672-poster.jpg"))
+
+    def test_native_portrait_preferred_when_bigger(self):
+        files = {"cover": jpeg(800, 538), "poster": jpeg(1000, 1500)}
+        imgs, _ = self._store(files, [{"kind": "cover", "url": "cover"},
+                                      {"kind": "poster", "url": "poster"}])
+        by = {i["kind"]: i for i in imgs}
+        self.assertEqual(by["poster"]["height"], 1500)
+
+    def test_placeholder_rejected_and_no_refetch(self):
+        files = {"tiny": b"x" * 100, "big": jpeg(800, 538)}
+        imgs, http = self._store(files, [{"kind": "cover", "url": "tiny"}, {"kind": "cover", "url": "big"}])
+        self.assertEqual({i["kind"] for i in imgs}, {"poster", "fanart"})
+        imgs2, http2 = self._store(files, [{"kind": "cover", "url": "big"}])
+        self.assertEqual(http2.calls, [])   # already on disk -> nothing downloaded
+
+
+# ---------------------------------------------------------------------------
+# end to end (fake providers + mock LocalAI)
+# ---------------------------------------------------------------------------
+class TestEndToEnd(unittest.TestCase):
+    def test_scrape_suffixed_filename(self):
+        from javscraper.scraper import Scraper
+        cfg = tmp_config()
+        cfg.providers.enabled = []
+        s = Scraper(cfg)
+        s.translator._client = httpx.AsyncClient(
+            base_url=cfg.translate.llm_base_url,
+            transport=mock_localai({"新人NO.1": "Rookie No.1", "珍しいタグ": "Rare Tag",
+                                    "三上悠亜": "Yua Mikami", "ずっと会いたかった。": "I always wanted to meet you."}))
+        s.images.fetcher = mock.Mock(http=FakeHttp({"c": jpeg(800, 538)}))
+
+        class P:
+            name = "fake"
+
+            async def fetch(self, cid):
+                return _ok("fake", cid.value, title_original="新人NO.1", title_lang="ja",
+                           overview_original="ずっと会いたかった。",
+                           studio_original="S1 NO.1 STYLE",
+                           genres=[{"original": "巨乳", "lang": "ja"}, {"original": "珍しいタグ", "lang": "ja"},
+                                   {"original": "サンプル動画", "lang": "ja"}],
+                           people=[{"name": "三上悠亜", "role": "actor", "name_lang": "ja"}],
+                           images=[{"kind": "cover", "url": "c"}])
+        s._providers = [P()]
+        rec = run(s.scrape("hhd800.com@SSNI-672-4K.mp4"))
+        self.assertEqual(rec["id"], "SSNI-672")
+        self.assertEqual(rec["title_en"], "Rookie No.1")
+        self.assertEqual(rec["overview_en"], "I always wanted to meet you.")
+        self.assertEqual([g["en"] for g in rec["genres"]], ["Big Tits", "Rare Tag"])  # sample video blocked
+        self.assertEqual(rec["people"][0]["name_en"], "Yua Mikami")
+        self.assertEqual(rec["studio_label"], "S1 NO.1 STYLE")
+        self.assertFalse(rec["pending"])
+        self.assertEqual([v["suffix"] for v in s.db.get_variants("SSNI-672")], ["4K"])
+        self.assertEqual({i["kind"] for i in s.db.get_images("SSNI-672")}, {"poster", "fanart"})
+        # different suffix -> same record, no re-scrape
+        rec2 = run(s.scrape("SSNI-672-U"))
+        self.assertEqual(rec2["id"], "SSNI-672")
+        self.assertEqual(sorted(v["suffix"] for v in s.db.get_variants("SSNI-672")), ["4K", "U"])
+        run(s.close())
+
+    def test_llm_down_marks_pending_then_backfills(self):
+        from javscraper.scraper import Scraper
+        cfg = tmp_config()
+        cfg.providers.enabled = []
+        s = Scraper(cfg)
+
+        def boom(request):
+            raise httpx.ConnectError("down")
+        s.translator._client = httpx.AsyncClient(base_url=cfg.translate.llm_base_url,
+                                                 transport=httpx.MockTransport(boom))
+        s.images.fetcher = mock.Mock(http=FakeHttp({}))
+
+        class P:
+            name = "fake"
+
+            async def fetch(self, cid):
+                return _ok("fake", cid.value, title_original="新人NO.1", title_lang="ja")
+        s._providers = [P()]
+        rec = run(s.scrape("SSNI-672"))
+        self.assertTrue(rec["pending"])
+        self.assertIsNone(rec["title_en"])
+        s.translator._client = httpx.AsyncClient(base_url=cfg.translate.llm_base_url,
+                                                 transport=mock_localai({"新人NO.1": "Rookie No.1"}))
+        self.assertEqual(run(s.backfill_pending()), 1)
+        rec = s.db.get_release("SSNI-672")
+        self.assertEqual(rec["title_en"], "Rookie No.1")
+        self.assertFalse(rec["pending"])
+        run(s.close())
+
+
+# ---------------------------------------------------------------------------
+# config / db / api
 # ---------------------------------------------------------------------------
 class TestConfig(unittest.TestCase):
     def test_defaults(self):
-        cfg = Config()
-        self.assertEqual(cfg.api.port, 8090)
-        self.assertIn("javbus", cfg.providers.enabled)
+        c = Config()
+        self.assertEqual(c.net.proxy, "")
+        self.assertIn("Gemma4", c.translate.llm_model)
 
     def test_env_overrides(self):
-        with mock.patch.dict(os.environ, {
-            "JAVSCRAPER_CONFIG": "/nonexistent/config.yaml",
-            "JAVSCRAPER_PROXY": "http://example:1234",
-            "JAVSCRAPER_API_PORT": "9999",
-            "JAVSCRAPER_TRANSLATE": "0",
-            "JAVSCRAPER_DB": "/tmp/whatever.db",
-        }):
-            cfg = load()
-            self.assertEqual(cfg.net.proxy, "http://example:1234")
-            self.assertEqual(cfg.api.port, 9999)
-            self.assertFalse(cfg.translate.enabled)
-            self.assertEqual(cfg.storage.sqlite_path, "/tmp/whatever.db")
+        env = {"JAVSCRAPER_PROXY": "http://gluetun:8888", "JAVSCRAPER_LLM_URL": "http://10.0.0.5:8080/v1/",
+               "JAVSCRAPER_LLM_MODEL": "m", "JAVSCRAPER_TRANSLATE": "0",
+               "JAVSCRAPER_PROVIDERS": "javbus, fanza", "TPDB_TOKEN": "tok",
+               "JAVSCRAPER_CONFIG": "/nonexistent.yaml"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            c = load()
+        self.assertEqual(c.net.proxy, "http://gluetun:8888")
+        self.assertEqual(c.translate.llm_base_url, "http://10.0.0.5:8080/v1")
+        self.assertFalse(c.translate.enabled)
+        self.assertEqual(c.providers.enabled, ["javbus", "fanza"])
+        self.assertEqual(c.providers.tpdb_token, "tok")
 
-    def test_env_bool_variants(self):
-        for val, expected in (("1", True), ("yes", True),
-                              ("0", False), ("off", False)):
-            with mock.patch.dict(os.environ, {
-                "JAVSCRAPER_CONFIG": "/nonexistent/config.yaml",
-                "JAVSCRAPER_TRANSLATE": val,
-            }):
-                self.assertEqual(load().translate.enabled, expected, val)
+    def test_yaml_and_genre_dict_resolution(self):
+        from javscraper.config import resolve_path
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        c = load(os.path.join(root, "config.yaml"))
+        self.assertEqual(c.net.proxy, "")
+        self.assertIsNotNone(resolve_path(c, c.translate.genre_dict))
+        self.assertIsInstance(c.images.kinds, tuple)
 
 
-# ---------------------------------------------------------------------------
-# antibot.classify
-# ---------------------------------------------------------------------------
-class TestClassify(unittest.TestCase):
-    M = ("just a moment", "driver-verify", "cf-challenge")
-
-    def test_success(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(200, "https://x.com", b"<html>ok</html>",
-                               challenge_markers=self.M), Verdict.SUCCESS)
-
-    def test_not_found(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(404, "https://x.com", b"nope",
-                               challenge_markers=self.M), Verdict.NOT_FOUND)
-
-    def test_soft_block(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(429, "https://x.com", b"slow down",
-                               challenge_markers=self.M), Verdict.SOFT_BLOCK)
-
-    def test_challenge_by_body(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(403, "https://x.com",
-                               b"<html>Just a Moment...</html>",
-                               challenge_markers=self.M), Verdict.CHALLENGE)
-
-    def test_challenge_by_url(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(403, "https://x.com/driver-verify?js=1",
-                               b"denied", challenge_markers=self.M),
-                      Verdict.CHALLENGE)
-
-    def test_403_plain_is_soft_block(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(403, "https://x.com", b"access denied",
-                               challenge_markers=self.M), Verdict.SOFT_BLOCK)
-
-    def test_5xx_is_soft_block(self):
-        from javscraper.antibot import classify
-        self.assertIs(classify(503, "https://x.com", b"maintenance",
-                               challenge_markers=self.M), Verdict.SOFT_BLOCK)
-
-
-# ---------------------------------------------------------------------------
-# db.py
-# ---------------------------------------------------------------------------
 class TestDatabase(unittest.TestCase):
-    def setUp(self):
-        from javscraper.config import StorageConfig
-        from javscraper.db import Database
-        self._tmp = tempfile.TemporaryDirectory()
-        self.cfg = StorageConfig(
-            sqlite_path=os.path.join(self._tmp.name, "test.db"), wal=True)
-        self.db = Database(self.cfg)
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def test_upsert_and_get(self):
-        rec = RawRecord(
-            provider="javbus", canonical_id="SSNI-672",
-            title_original="タイトル", title_lang="ja", title_en="Title EN",
-            studio_original="S1", label="S1", release_date="2024-05-01",
-            overview_original="あらすじ", overview_en="Plot EN",
-            genres=[{"original": "ドラマ", "lang": "ja", "en": "Drama"}],
-            people=[{"name": "Aoi Yuu", "role": "actor"}],
-        )
-        self.db.upsert_release(rec, {"title": "javbus"})
-        out = self.db.get_release("SSNI-672")
-        self.assertIsNotNone(out)
-        self.assertEqual(out["title_orig"], "タイトル")
-        self.assertEqual(out["title_en"], "Title EN")
-        self.assertEqual(out["genres"], [{"original": "ドラマ", "lang": "ja",
-                                          "en": "Drama"}])
-        self.assertEqual(out["merged"], {"title": "javbus"})
-
-    def test_upsert_extra_overrides(self):
-        rec = RawRecord(provider="javbus", canonical_id="SSNI-672",
-                        title_original="日本語タイトル")
-        self.db.upsert_release(rec, {}, extra={"title_en": "Stored English"})
-        out = self.db.get_release("SSNI-672")
-        self.assertEqual(out["title_en"], "Stored English")
-
-    def test_upsert_coalesce_keeps_existing(self):
-        rec = RawRecord(provider="javbus", canonical_id="SSNI-672",
-                        title_original="A", release_date="2024-05-01")
-        self.db.upsert_release(rec, {})
-        rec2 = RawRecord(provider="fanza", canonical_id="SSNI-672",
-                         title_original=None, release_date=None)
-        self.db.upsert_release(rec2, {})
-        out = self.db.get_release("SSNI-672")
-        self.assertEqual(out["title_orig"], "A")
-        self.assertEqual(out["release_date"], "2024-05-01")
-
-    def test_variants(self):
-        self.db.add_variant("SSNI-672", "U", "Uncensored", "SSNI-672U", "request")
-        self.db.add_variant("SSNI-672", "4K", "4K", "SSNI-672U4K", "request")
-        v = self.db.get_variants("SSNI-672")
-        self.assertEqual(len(v), 2)
-        self.assertEqual({x["suffix"] for x in v}, {"U", "4K"})
-
-    def test_aliases(self):
-        self.db.add_alias("ALIAS-001", "SSNI-672")
-        self.assertEqual(self.db.resolve_alias("ALIAS-001"), "SSNI-672")
-        self.assertIsNone(self.db.resolve_alias("NOPE-000"))
-
-    def test_raw_roundtrip(self):
-        self.db.store_raw("SSNI-672", "javbus", "success", {"a": 1, "jp": "日本語"})
-        raw = self.db.get_raw("SSNI-672")
-        self.assertEqual(raw["javbus"], {"a": 1, "jp": "日本語"})
-
-    def test_translations(self):
-        self.db.put_translation("ドラマ", "ja", "Drama", "en", "dict")
-        got = self.db.get_translation(text_hash("ドラマ", "ja"))
-        self.assertIsNotNone(got)
-        self.assertEqual(got["target"], "Drama")
-        self.assertIsNone(self.db.get_translation(text_hash("OL", "ja")))
-
-    def test_images_dedupe_by_pk(self):
-        self.db.upsert_image("SSNI-672", "poster", "/p.jpg", "http://x/p.jpg",
-                             "abc123", 300, 450, "javbus")
-        self.db.upsert_image("SSNI-672", "poster", None, None, None,
-                             None, None, "fanza")
-        imgs = self.db.get_images("SSNI-672")
-        self.assertEqual(len(imgs), 1)
-        self.assertEqual(imgs[0]["provider"], "fanza")
-        self.assertEqual(imgs[0]["path"], "/p.jpg")
-        self.assertEqual(imgs[0]["content_hash"], "abc123")
-
-    def test_image_by_hash(self):
-        self.db.upsert_image("SSNI-672", "poster", "/p.jpg", None, "deadbeef",
-                             300, 450, "javbus")
-        self.assertIsNotNone(self.db.image_by_hash("deadbeef"))
-        self.assertIsNone(self.db.image_by_hash("00000000"))
-
-    def test_count(self):
-        self.assertEqual(self.db.count(), 0)
-        self.db.upsert_release(
-            RawRecord(provider="p", canonical_id="A-1"), {})
-        self.assertEqual(self.db.count(), 1)
-
-    def test_wal_mode_applied(self):
-        row = self.db._conn().execute(
-            "PRAGMA journal_mode").fetchone()
-        self.assertEqual(row[0].lower(), "wal")
+    def test_migration_from_v1_schema(self):
+        import sqlite3
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE releases (id TEXT PRIMARY KEY, title_orig TEXT, title_lang TEXT, "
+                    "title_en TEXT, studio_orig TEXT, studio_label TEXT, release_date TEXT, "
+                    "overview_orig TEXT, overview_en TEXT, director TEXT, runtime TEXT, "
+                    "genres_json TEXT, people_json TEXT, merged_json TEXT, fetched_at TEXT, updated_at TEXT)")
+        con.execute("INSERT INTO releases (id, title_orig) VALUES ('A-1', 't')")
+        con.commit()
+        con.close()
+        cfg = tmp_config()
+        cfg.storage.sqlite_path = path
+        db = Database(cfg.storage)
+        rec = db.get_release("A-1")
+        self.assertEqual(rec["title_orig"], "t")
+        self.assertIn("series_en", rec)
+        self.assertFalse(rec["pending"])
 
 
-# ---------------------------------------------------------------------------
-# api (skipped when fastapi/pydantic are missing)
-# ---------------------------------------------------------------------------
-def _api_importable() -> bool:
-    try:
-        import pydantic  # noqa: F401
-        from fastapi.testclient import TestClient  # noqa: F401
-        import javscraper.api  # noqa: F401
-        return True
-    except Exception:
-        return False
-
-
-@unittest.skipUnless(_api_importable(), "FastAPI/Pydantic not installed")
 class TestApi(unittest.TestCase):
     def test_endpoints(self):
         from fastapi.testclient import TestClient
-        from javscraper import api as api_mod
-
-        tmp = tempfile.TemporaryDirectory()
-        try:
-            with mock.patch.dict(os.environ, {
-                "JAVSCRAPER_CONFIG": "/nonexistent/config.yaml",
-                "JAVSCRAPER_DB": os.path.join(tmp.name, "api.db"),
-                "JAVSCRAPER_IMAGE_DIR": tmp.name,
-                "JAVSCRAPER_PROXY": "http://127.0.0.1:1",
-            }):
-                with TestClient(api_mod.app) as client:
-                    r = client.get("/health")
-                    self.assertEqual(r.status_code, 200)
-                    self.assertEqual(r.json()["status"], "ok")
-
-                    r = client.get("/v1/ids", params={"raw": "SSNI-672U4K"})
-                    self.assertEqual(r.status_code, 200)
-                    body = r.json()
-                    self.assertEqual(body["canonical_id"], "SSNI-672")
-                    self.assertEqual(body["suffixes"], ["U", "4K"])
-                    self.assertFalse(body["known"])
-
-                    r = client.get("/v1/ids", params={"raw": "nothing here"})
-                    self.assertEqual(r.status_code, 404)
-
-                    r = client.get("/v1/releases/SSNI-672")
-                    self.assertEqual(r.status_code, 404)
-
-                    r = client.get("/v1/search", params={"q": "SSNI"})
-                    self.assertEqual(r.status_code, 200)
-                    self.assertEqual(r.json()["results"], [])
-
-                    # a filename-style raw id should still resolve
-                    r = client.get(
-                        "/v1/ids",
-                        params={"raw": "[JP] SSNI 672 [Subs].mp4"})
-                    self.assertEqual(r.status_code, 200)
-                    self.assertEqual(r.json()["canonical_id"], "SSNI-672")
-        finally:
-            tmp.cleanup()
+        cfg = tmp_config()
+        cfg_path = os.path.join(os.path.dirname(cfg.storage.sqlite_path), "c.yaml")
+        import yaml
+        with open(cfg_path, "w") as fh:
+            yaml.safe_dump({"storage": {"sqlite_path": cfg.storage.sqlite_path},
+                            "images": {"dir": cfg.images.dir},
+                            "translate": {"enabled": False, "backfill_interval": 0},
+                            "providers": {"enabled": [], "use_browser": False}}, fh)
+        with mock.patch.dict(os.environ, {"JAVSCRAPER_CONFIG": cfg_path}):
+            from javscraper.api import app, _state
+            with TestClient(app) as client:
+                self.assertEqual(client.get("/health").json()["status"], "ok")
+                r = client.get("/v1/ids", params={"raw": "hhd800.com@SSNI-672-LTX-4K.mp4"}).json()
+                self.assertEqual((r["canonical_id"], r["suffixes"]), ("SSNI-672", ["LTX", "4K"]))
+                self.assertEqual(client.get("/v1/ids", params={"raw": "nothing"}).status_code, 404)
+                self.assertEqual(client.get("/v1/releases/SSNI-672").status_code, 404)
+                s = _state["scraper"]
+                s.db.upsert_release(RawRecord(provider="x", canonical_id="SSNI-672",
+                                              title_original="新人"), {}, extra={"title_en": "Rookie"})
+                s.db.upsert_image("SSNI-672", "poster", path=os.path.join(cfg.images.dir, "SSNI-672-poster.jpg"),
+                                  url=None, content_hash="h", width=379, height=538, provider="x")
+                rec = client.get("/v1/releases/SSNI-672U").json()
+                self.assertEqual(rec["title"], "Rookie")
+                self.assertTrue(rec["images"][0]["url"].endswith("/images/SSNI-672-poster.jpg"))
+                self.assertEqual(client.get("/v1/search", params={"q": "Rookie"}).json()["results"][0]["id"],
+                                 "SSNI-672")
+                self.assertEqual(client.get("/images/..%2F..%2Fetc%2Fpasswd").status_code, 404)
+                self.assertEqual(client.get("/v1/debug/nope/SSNI-672").status_code, 404)
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

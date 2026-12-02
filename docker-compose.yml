@@ -1,28 +1,33 @@
-# Run the scraper. On Unraid you can skip this file entirely and use the XML
-# template instead; it's provided for docker-compose users.
+# Compose equivalent of the Unraid template. Hana joins Gluetun's network
+# namespace, so all provider traffic exits through the VPN.
 services:
+  gluetun:
+    image: qmcgaw/gluetun
+    container_name: gluetun
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    ports:
+      - "8090:8090"                              # Hana API is published HERE
+    environment:
+      - VPN_SERVICE_PROVIDER=your-provider       # see Gluetun wiki
+      - SERVER_COUNTRIES=Japan                   # FANZA detail pages need a JP exit
+      - FIREWALL_OUTBOUND_SUBNETS=192.168.1.0/24 # let Hana reach LocalAI on the LAN
+    restart: unless-stopped
+
   hana:
     image: ghcr.io/anotherasian123/hana:latest
-    # build: .   # uncomment to build locally instead of pulling
     container_name: hana
+    network_mode: "service:gluetun"              # Unraid: Network Type = Container: GluetunVPN
+    depends_on: [gluetun]
     restart: unless-stopped
-    ports:
-      - "8090:8090"
     environment:
-      - PUID=1000
-      - PGID=1000
-      - TZ=UTC
-      # Point at your Gluetun container (by container name on the same
-      # network, or by IP).
-      - JAVSCRAPER_PROXY=http://gluetun:8892
-      # LocalAI (OpenAI-compatible) for translation. Adjust host/port to your
-      # LocalAI setup; host.docker.internal reaches the Unraid host.
-      - JAVSCRAPER_LLM_URL=http://host.docker.internal:8080/v1
-      - JAVSCRAPER_LLM_MODEL=qwen2.5
+      - PUID=99
+      - PGID=100
+      - TZ=Australia/Sydney
+      - JAVSCRAPER_LLM_URL=http://192.168.1.10:8080/v1
+      - JAVSCRAPER_LLM_MODEL=Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M
+      - JAVSCRAPER_TPDB_TOKEN=
     volumes:
-      # Posters: shared with Jellyfin so the plugin can hand over local paths
-      - /mnt/user/JAV:/mnt/user/JAV
-      # SQLite DB + config
+      - /mnt/user/JAV/posters:/mnt/user/JAV/posters
       - /mnt/user/appdata/jav-scraper:/mnt/user/appdata/jav-scraper
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - /mnt/user/JAV:/library:ro                # optional, for POST /v1/scan

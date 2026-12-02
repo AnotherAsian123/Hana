@@ -1,57 +1,95 @@
-"""CLI entry point.
+"""Command line interface.
 
-Run the API server:
-    python -m javscraper.api
-    # or
-    uvicorn javscraper.api:app --host 0.0.0.0 --port 8090
-
-Scrape ids directly (no server):
-    python -m javscraper.scrape SSNI-672 SSIS-0012 U
-    python -m javscraper.scrape --file ids.txt --concurrency 10
+    python -m javscraper scrape SSNI-672 "SSNI-672-4K.mp4" [--force]
+    python -m javscraper batch ids.txt [--concurrency 2]
+    python -m javscraper scan /media/jav            # every id under a folder
+    python -m javscraper retranslate [ID ...]       # default: all pending
+    python -m javscraper translate-test             # check LocalAI + model
+    python -m javscraper parse "hhd800.com@SSNI-672-U.mp4"
+    python -m javscraper serve [--port 8090]
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import logging
 import sys
 
 from .config import load
 from .scraper import Scraper
+from .versions import extract
 
 
-async def _scrape_ids(ids: list[str], concurrency: int, out: str | None) -> None:
-    cfg = load()
-    scraper = Scraper(cfg)
+def _dump(obj) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+
+
+async def _with_scraper(fn):
+    s = Scraper(load())
     try:
-        results = await scraper.scrape_many(ids, concurrency=concurrency)
+        return await fn(s)
     finally:
-        await scraper.close()
-    if out:
-        with open(out, "w", encoding="utf-8") as fh:
-            json.dump(results, fh, ensure_ascii=False, indent=2)
-        print(f"wrote {len(results)} records to {out}")
-    else:
-        print(json.dumps(results, ensure_ascii=False, indent=2))
+        await s.close()
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="javscraper", description=__doc__)
-    p.add_argument("ids", nargs="*", help="release ids to scrape (may include suffixes)")
-    p.add_argument("--file", help="read ids from a file (one per line)")
-    p.add_argument("--concurrency", type=int, default=8)
-    p.add_argument("--out", help="write results to this JSON file")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    p = argparse.ArgumentParser(prog="javscraper", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd")
+    a = sub.add_parser("scrape"); a.add_argument("ids", nargs="+"); a.add_argument("--force", action="store_true")
+    b = sub.add_parser("batch"); b.add_argument("file"); b.add_argument("--concurrency", type=int, default=2)
+    b.add_argument("--force", action="store_true")
+    c = sub.add_parser("scan"); c.add_argument("dir"); c.add_argument("--concurrency", type=int, default=2)
+    c.add_argument("--force", action="store_true"); c.add_argument("--dry-run", action="store_true")
+    r = sub.add_parser("retranslate"); r.add_argument("ids", nargs="*")
+    sub.add_parser("translate-test")
+    pa = sub.add_parser("parse"); pa.add_argument("text", nargs="+")
+    sv = sub.add_parser("serve"); sv.add_argument("--host", default=None); sv.add_argument("--port", type=int, default=None)
     args = p.parse_args(argv)
 
-    ids = list(args.ids)
-    if args.file:
-        with open(args.file, "r", encoding="utf-8") as fh:
-            ids += [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
-    if not ids:
-        p.print_help()
-        return 1
-    asyncio.run(_scrape_ids(ids, args.concurrency, args.out))
-    return 0
+    if args.cmd == "parse":
+        for t in args.text:
+            cid = extract(t)
+            _dump({"text": t, "id": cid.value if cid else None,
+                   "suffixes": list(cid.suffixes) if cid else [], "part": cid.part if cid else None})
+        return 0
+    if args.cmd == "serve":
+        import uvicorn
+        cfg = load()
+        uvicorn.run("javscraper.api:app", host=args.host or cfg.api.host, port=args.port or cfg.api.port)
+        return 0
+    if args.cmd == "scrape":
+        _dump(asyncio.run(_with_scraper(lambda s: s.scrape_many(args.ids, 2, force=args.force))))
+        return 0
+    if args.cmd == "batch":
+        with open(args.file, encoding="utf-8") as fh:
+            ids = [ln.strip() for ln in fh if ln.strip() and not ln.startswith("#")]
+        out = asyncio.run(_with_scraper(lambda s: s.scrape_many(ids, args.concurrency, force=args.force)))
+        print(f"scraped {len(out)}/{len(ids)}")
+        return 0
+    if args.cmd == "scan":
+        ids = Scraper.scan_dir(args.dir)
+        print(f"found {len(ids)} ids under {args.dir}")
+        if args.dry_run:
+            print("\n".join(ids))
+            return 0
+        out = asyncio.run(_with_scraper(lambda s: s.scrape_many(ids, args.concurrency, force=args.force)))
+        print(f"scraped {len(out)}/{len(ids)}")
+        return 0
+    if args.cmd == "retranslate":
+        async def go(s):
+            if args.ids:
+                return [await s.retranslate(extract(i).value if extract(i) else i) for i in args.ids]
+            return await s.backfill_pending(limit=100000)
+        _dump(asyncio.run(_with_scraper(go)))
+        return 0
+    if args.cmd == "translate-test":
+        _dump(asyncio.run(_with_scraper(lambda s: s.translator.health())))
+        return 0
+    p.print_help()
+    return 1
 
 
 if __name__ == "__main__":

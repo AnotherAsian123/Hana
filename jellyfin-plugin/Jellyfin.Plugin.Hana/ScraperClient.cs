@@ -10,92 +10,158 @@ namespace Jellyfin.Plugin.Hana;
 /// </summary>
 public static class ScraperClient
 {
-    /// <summary>
-    /// A release as returned by <c>GET /v1/releases/{id}</c>.
-    /// </summary>
+    /// <summary>A release as returned by <c>GET /v1/releases/{id}</c>.</summary>
     public sealed class Release
     {
-        [JsonPropertyName("id")] public string Id { get; set; } = "";
+        /// <summary>Gets or sets the canonical id.</summary>
+        [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+
+        /// <summary>Gets or sets the original title.</summary>
         [JsonPropertyName("title_orig")] public string? TitleOrig { get; set; }
-        [JsonPropertyName("title_lang")] public string? TitleLang { get; set; }
+
+        /// <summary>Gets or sets the English title.</summary>
         [JsonPropertyName("title_en")] public string? TitleEn { get; set; }
+
+        /// <summary>Gets or sets the original studio name.</summary>
         [JsonPropertyName("studio_orig")] public string? StudioOrig { get; set; }
+
+        /// <summary>Gets or sets the English studio name.</summary>
         [JsonPropertyName("studio_label")] public string? StudioLabel { get; set; }
+
+        /// <summary>Gets or sets the label.</summary>
+        [JsonPropertyName("label")] public string? Label { get; set; }
+
+        /// <summary>Gets or sets the English label.</summary>
+        [JsonPropertyName("label_en")] public string? LabelEn { get; set; }
+
+        /// <summary>Gets or sets the series.</summary>
+        [JsonPropertyName("series")] public string? Series { get; set; }
+
+        /// <summary>Gets or sets the English series.</summary>
+        [JsonPropertyName("series_en")] public string? SeriesEn { get; set; }
+
+        /// <summary>Gets or sets the release date (YYYY-MM-DD).</summary>
         [JsonPropertyName("release_date")] public string? ReleaseDate { get; set; }
+
+        /// <summary>Gets or sets the original overview.</summary>
         [JsonPropertyName("overview_orig")] public string? OverviewOrig { get; set; }
+
+        /// <summary>Gets or sets the English overview.</summary>
         [JsonPropertyName("overview_en")] public string? OverviewEn { get; set; }
+
+        /// <summary>Gets or sets the director.</summary>
         [JsonPropertyName("director")] public string? Director { get; set; }
+
+        /// <summary>Gets or sets the runtime in minutes.</summary>
         [JsonPropertyName("runtime")] public string? Runtime { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether translation is still pending.</summary>
+        [JsonPropertyName("pending")] public bool Pending { get; set; }
+
+        /// <summary>Gets or sets the genres.</summary>
         [JsonPropertyName("genres")] public List<Genre> Genres { get; set; } = new();
+
+        /// <summary>Gets or sets the people.</summary>
         [JsonPropertyName("people")] public List<Person> People { get; set; } = new();
+
+        /// <summary>Gets or sets the images.</summary>
         [JsonPropertyName("images")] public List<Image> Images { get; set; } = new();
+
+        /// <summary>Gets or sets the known variants.</summary>
+        [JsonPropertyName("variants")] public List<Variant> Variants { get; set; } = new();
     }
 
-    /// <summary>
-    /// A genre tag with its translation.
-    /// </summary>
+    /// <summary>A genre tag with its translation.</summary>
     public sealed class Genre
     {
+        /// <summary>Gets or sets the original term.</summary>
         [JsonPropertyName("original")] public string? Original { get; set; }
-        [JsonPropertyName("lang")] public string? Lang { get; set; }
+
+        /// <summary>Gets or sets the English term.</summary>
         [JsonPropertyName("en")] public string? En { get; set; }
     }
 
-    /// <summary>
-    /// A person (actor / director) on a release.
-    /// </summary>
+    /// <summary>A person (actor / director).</summary>
     public sealed class Person
     {
+        /// <summary>Gets or sets the original name.</summary>
         [JsonPropertyName("name")] public string? Name { get; set; }
-        [JsonPropertyName("name_lang")] public string? NameLang { get; set; }
+
+        /// <summary>Gets or sets the romanized name.</summary>
+        [JsonPropertyName("name_en")] public string? NameEn { get; set; }
+
+        /// <summary>Gets or sets the role (actor / director).</summary>
         [JsonPropertyName("role")] public string? Role { get; set; }
     }
 
-    /// <summary>
-    /// An image (poster / banner) for a release.
-    /// </summary>
+    /// <summary>An image (poster / fanart).</summary>
     public sealed class Image
     {
+        /// <summary>Gets or sets the kind.</summary>
         [JsonPropertyName("kind")] public string? Kind { get; set; }
+
+        /// <summary>Gets or sets the server-side path.</summary>
         [JsonPropertyName("path")] public string? Path { get; set; }
+
+        /// <summary>Gets or sets the URL.</summary>
         [JsonPropertyName("url")] public string? Url { get; set; }
+
+        /// <summary>Gets or sets the width.</summary>
         [JsonPropertyName("width")] public int? Width { get; set; }
+
+        /// <summary>Gets or sets the height.</summary>
         [JsonPropertyName("height")] public int? Height { get; set; }
     }
 
-    /// <summary>
-    /// A search hit from <c>GET /v1/search</c>.
-    /// </summary>
-    public sealed class SearchHit
+    /// <summary>A variant (suffix) of a release.</summary>
+    public sealed class Variant
     {
-        [JsonPropertyName("id")] public string Id { get; set; } = "";
-        [JsonPropertyName("title_en")] public string? TitleEn { get; set; }
-        [JsonPropertyName("title_orig")] public string? TitleOrig { get; set; }
-        [JsonPropertyName("release_date")] public string? ReleaseDate { get; set; }
+        /// <summary>Gets or sets the suffix.</summary>
+        [JsonPropertyName("suffix")] public string? Suffix { get; set; }
+
+        /// <summary>Gets or sets the label.</summary>
+        [JsonPropertyName("label")] public string? Label { get; set; }
     }
 
-    private static readonly System.Text.Json.JsonSerializerOptions _opts = new()
+    /// <summary>Result of <c>GET /v1/ids</c>.</summary>
+    public sealed class IdInfo
+    {
+        /// <summary>Gets or sets the canonical id.</summary>
+        [JsonPropertyName("canonical_id")] public string CanonicalId { get; set; } = string.Empty;
+
+        /// <summary>Gets or sets the suffixes found in the text.</summary>
+        [JsonPropertyName("suffixes")] public List<string> Suffixes { get; set; } = new();
+    }
+
+    /// <summary>Envelope of <c>GET /v1/search</c>.</summary>
+    public sealed class SearchResponse
+    {
+        /// <summary>Gets or sets the hits.</summary>
+        [JsonPropertyName("results")] public List<Release> Results { get; set; } = new();
+    }
+
+    private static readonly JsonSerializerOptions _opts = new()
     {
         PropertyNameCaseInsensitive = true,
-        ReadCommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+        ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true
     };
 
-    /// <summary>
-    /// Fetch a release by canonical id. Returns null on 404/transport error.
-    /// </summary>
-    public static async Task<Release?> GetReleaseAsync(HttpClient http, string baseUrl, string id, CancellationToken cancellationToken)
+    private static string Root(string baseUrl) => baseUrl.TrimEnd('/');
+
+    private static async Task<T?> GetJsonAsync<T>(HttpClient http, string url, CancellationToken cancellationToken)
+        where T : class
     {
         try
         {
-            using var resp = await http.GetAsync($"{baseUrl.TrimEnd('/')}/v1/releases/{Uri.EscapeDataString(id)}", cancellationToken).ConfigureAwait(false);
+            using var resp = await http.GetAsync(url, cancellationToken).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            return System.Text.Json.JsonSerializer.Deserialize<Release>(json, _opts);
+            var stream = await resp.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            return await JsonSerializer.DeserializeAsync<T>(stream, _opts, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -103,54 +169,28 @@ public static class ScraperClient
         }
     }
 
-    /// <summary>
-    /// Search the scraper's stored library. Returns an empty list on error.
-    /// </summary>
-    public static async Task<List<SearchHit>> SearchAsync(HttpClient http, string baseUrl, string query, CancellationToken cancellationToken)
+    /// <summary>Resolve a file name / title to a canonical id via the server's parser.</summary>
+    public static Task<IdInfo?> ResolveAsync(HttpClient http, string baseUrl, string text, CancellationToken cancellationToken) =>
+        GetJsonAsync<IdInfo>(http, $"{Root(baseUrl)}/v1/ids?raw={Uri.EscapeDataString(text)}", cancellationToken);
+
+    /// <summary>Fetch a release; with <paramref name="scrape"/> the server scrapes unknown ids first.</summary>
+    public static Task<Release?> GetReleaseAsync(HttpClient http, string baseUrl, string id, bool scrape, CancellationToken cancellationToken) =>
+        GetJsonAsync<Release>(http, $"{Root(baseUrl)}/v1/releases/{Uri.EscapeDataString(id)}{(scrape ? "?scrape=true" : string.Empty)}", cancellationToken);
+
+    /// <summary>Search stored releases.</summary>
+    public static async Task<List<Release>> SearchAsync(HttpClient http, string baseUrl, string query, CancellationToken cancellationToken)
     {
-        var list = new List<SearchHit>();
-        try
-        {
-            var url = $"{baseUrl.TrimEnd('/')}/v1/search?q={Uri.EscapeDataString(query)}&limit=20";
-            using var resp = await http.GetAsync(url, cancellationToken).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return list;
-            }
-
-            var json = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("results", out var results) && results.ValueKind == System.Text.Json.JsonValueKind.Array)
-            {
-                foreach (var el in results.EnumerateArray())
-                {
-                    var hit = el.Deserialize<SearchHit>(_opts);
-                    if (hit is not null)
-                    {
-                        list.Add(hit);
-                    }
-                }
-            }
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // fall through with an empty list
-        }
-
-        return list;
+        var res = await GetJsonAsync<SearchResponse>(http, $"{Root(baseUrl)}/v1/search?q={Uri.EscapeDataString(query)}&limit=20", cancellationToken).ConfigureAwait(false);
+        return res?.Results ?? new List<Release>();
     }
 
-    /// <summary>
-    /// Ask the scraper to (re)scrape an id on demand. Returns true on 200.
-    /// </summary>
+    /// <summary>Force a re-scrape of an id.</summary>
     public static async Task<bool> ScrapeAsync(HttpClient http, string baseUrl, string id, CancellationToken cancellationToken)
     {
         try
         {
-            var body = new { id };
-            using var content = new StringContent(
-                System.Text.Json.JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-            using var resp = await http.PostAsync($"{baseUrl.TrimEnd('/')}/v1/scrape", content, cancellationToken).ConfigureAwait(false);
+            using var content = new StringContent(JsonSerializer.Serialize(new { id, force = true }), Encoding.UTF8, "application/json");
+            using var resp = await http.PostAsync($"{Root(baseUrl)}/v1/scrape", content, cancellationToken).ConfigureAwait(false);
             return resp.IsSuccessStatusCode;
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)

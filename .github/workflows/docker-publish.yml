@@ -24,6 +24,28 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
 
+  plugin:
+    # Builds the Jellyfin plugin and uploads Hana-plugin.zip as an artifact
+    # (Actions run page -> Artifacts). Unzip into Jellyfin's plugins folder.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+      - name: Build
+        working-directory: jellyfin-plugin/Jellyfin.Plugin.Hana
+        run: dotnet publish -c Release -o ../out
+      - name: Package
+        run: |
+          mkdir -p dist/Hana
+          cp jellyfin-plugin/out/Jellyfin.Plugin.Hana.dll dist/Hana/
+          cd dist && zip -r ../Hana-plugin.zip Hana
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hana-plugin
+          path: Hana-plugin.zip
+
   publish:
     needs: test
     runs-on: ubuntu-latest
@@ -46,7 +68,6 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          # GHCR requires lowercase; metadata-action lowercases automatically.
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}

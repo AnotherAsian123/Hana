@@ -1,8 +1,12 @@
+.git/
+.github/
 __pycache__/
 *.pyc
 *.pyo
-.git/
 *.db
 *.db-wal
 *.db-shm
 posters/
+tests/
+jellyfin-plugin/
+gold_star.png

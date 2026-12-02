@@ -1,15 +1,19 @@
-# JAV Metadata Scraper configuration
-# Every key is optional; these are the defaults. Override any value with the
-# matching JAVSCRAPER_* environment variable for container use.
+# Hana configuration. Every key is optional; these are the defaults.
+# Any value can be overridden with the matching JAVSCRAPER_* env var
+# (see README -> Configuration).
 
 net:
-  proxy: http://gluetun:8892          # Gluetun HTTP proxy (VPN)
+  # Empty when Hana runs with Network Type "Container: GluetunVPN" — all
+  # traffic already leaves through the VPN. Only set this (e.g.
+  # http://gluetun:8888) if you run Hana on a normal bridge network and use
+  # Gluetun's HTTP proxy instead.
+  proxy: ""
   timeout: 30
-  min_interval: 1.5                   # per-domain minimum spacing (seconds)
+  min_interval: 1.5        # per-site spacing between requests (seconds)
   jitter: 0.5
   max_retries: 2
 
-browser:
+browser:                   # Playwright tier for JS challenges
   enabled: true
   headless: true
   settle: 2.5
@@ -17,28 +21,47 @@ browser:
 translate:
   enabled: true
   genre_dict: genre_dict.json
-  llm_base_url: http://localhost:8080/v1   # LocalAI (OpenAI-compatible)
+  # LocalAI. Use the Unraid server's LAN IP + LocalAI's host port.
+  # (host.docker.internal / container names do not resolve inside Gluetun.)
+  llm_base_url: http://192.168.1.10:8080/v1
   llm_api_key: not-needed
-  llm_model: qwen2.5
-  llm_timeout: 60
-  target_lang: en
+  llm_model: Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M
+  llm_model_autodetect: true   # fall back to the closest model LocalAI reports
+  llm_timeout: 120
+  llm_max_tokens: 1024
+  llm_temperature: 0.1
+  llm_concurrency: 1           # one GPU -> one request at a time
+  titles: true
+  overviews: true
+  genres: true
+  names: true                  # romanize actress / director names
+  studios: true                # studio, label, series
+  genre_blocklist: [Sample Video, Exclusive Distribution, DMM Exclusive, HD,
+                    Hi-Def, High-Definition, High Definition, Full HD, Subtitles]
+  backfill_interval: 30        # minutes; retries anything LocalAI missed
 
 images:
-  dir: /mnt/user/JAV/posters          # share this volume with Jellyfin
-  kinds: [poster, banner]
+  dir: /mnt/user/JAV/posters   # share this folder with Jellyfin
+  kinds: [poster, fanart]
   dedupe: true
+  crop_poster: true            # cut the front cover out of the HQ jacket
+  min_poster_height: 400
+  jpeg_quality: 95
 
 storage:
   sqlite_path: /mnt/user/appdata/jav-scraper/javscraper.db
   wal: true
 
 providers:
-  # order = merge priority (first non-empty field wins; union is kept)
-  enabled: [javbus, fanza, javfree, theporndb]
-  use_browser: true                   # allow escalation to the Playwright tier
+  # order = merge priority (first non-empty field wins; lists are unioned)
+  enabled: [fanza, javbus, theporndb, javfree]
+  use_browser: true
+  tpdb_token: ""          # https://theporndb.net/user/api-tokens (free)
+  dmm_api_id: ""          # https://affiliate.dmm.com/api/ (free)
+  dmm_affiliate_id: ""
 
 api:
   host: 0.0.0.0
   port: 8090
-  # base URL the Jellyfin plugin uses to fetch poster/banner files
-  images_url_base: http://192.168.1.1:8090/images
+  # "" = build image URLs from the address Jellyfin used to call the API
+  images_url_base: ""

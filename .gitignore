@@ -7,3 +7,8 @@ __pycache__/
 posters/
 .venv/
 .pytest_cache/
+# .NET build output (CI builds the plugin zip)
+jellyfin-plugin/**/bin/
+jellyfin-plugin/**/obj/
+jellyfin-plugin/**/publish/
+jellyfin-plugin/*.zip

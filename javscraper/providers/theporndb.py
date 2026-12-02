@@ -1,85 +1,128 @@
-"""ThePornDB provider — breadth aggregator (API, JS-challenge gated).
+"""ThePornDB provider — English-language breadth source (official API).
 
-From the project notes: ``/api/videos/SSNI-672`` returns 302 to a JS challenge
-that requires a ``js=`` JWT query param, so plain curl won't get through. This
-provider therefore declares the challenge markers and relies on the browser
-tier (or a pre-obtained token) to fetch. It's a *breadth* source, so its
-priority is low: it fills gaps, it does not set fields.
+Uses the documented REST API at ``https://api.theporndb.net`` with a personal
+bearer token (free account: https://theporndb.net/user/api-tokens). Without a
+token this provider is skipped.
 
-The API shape (from thepublic docs / SDK): ``GET /api/videos/{code}`` returns
-JSON with ``title``, ``genres`` (a list), ``actors`` (a list with ``name``),
-``studio``, ``releaseDate`` and ``poster``.
+Lookups tried in order: ``/jav?parse=ID`` -> ``/jav?q=ID`` -> ``/movies?parse=ID``.
+Results are only accepted when the release id appears in the hit's title,
+external id or slug, so fuzzy search never attaches the wrong film.
+
+Everything from here is already English (genres = tags, performer names), so
+it doubles as a free source of English names for the translator.
 """
 from __future__ import annotations
 
-import json
-import re
 from typing import Optional
 
-from ..models import CanonicalId, ProviderResult, RawRecord, Verdict
-from ..providers.base import Provider, register, urljoin
+from ..models import CanonicalId, ProviderResult, RawRecord, Verdict, has_cjk
+from .base import (Provider, clean_text, compact, iso_date, minutes, register,
+                   strip_id_prefix)
+
+API = "https://api.theporndb.net"
 
 
 @register
 class ThePornDBProvider(Provider):
     name = "theporndb"
-    base_url = "https://theporndb.com"
-    priority = 400  # breadth only
+    base_url = API
+    challenge_markers = ("just a moment", "cf-chl", "challenge-platform")
 
-    challenge_markers = ("js=", "cloudflare", "just a moment",
-                         "challenge-platform", "cf-chl")
-
-    def detail_url(self, cid: CanonicalId) -> str:
-        return f"{self.base_url}/api/videos/{cid.value}"
+    def _token(self) -> str:
+        return (self.settings.tpdb_token if self.settings else "") or ""
 
     def request_headers(self) -> dict[str, str]:
-        return {"Accept": "application/json",
-                "Referer": self.base_url + "/"}
+        return {"Accept": "application/json", "Authorization": f"Bearer {self._token()}"}
 
-    def parse(self, cid: CanonicalId, body: bytes, final_url: str) -> Optional[ProviderResult]:
-        text = body.decode("utf-8", "ignore").strip()
-        if not text.startswith("{"):
-            # a challenge HTML page landed here
-            return None
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return None
+    async def fetch(self, cid: CanonicalId) -> ProviderResult:
+        if not self._token():
+            return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value,
+                                  error="no ThePornDB token configured")
+        last = "no hit"
+        for path, key in (("/jav", "parse"), ("/jav", "q"), ("/movies", "parse")):
+            try:
+                r = await self.fetcher.http.get(self.name, API + path,
+                                                headers=self.request_headers(),
+                                                params={key: cid.value, "per_page": 10})
+            except Exception as exc:
+                last = str(exc)
+                continue
+            if r.status_code == 401:
+                return ProviderResult(verdict=Verdict.ERROR, canonical_id=cid.value,
+                                      error="ThePornDB token rejected (401)")
+            if r.status_code != 200:
+                last = f"HTTP {r.status_code}"
+                continue
+            try:
+                data = r.json()
+            except ValueError:
+                continue
+            items = data.get("data") if isinstance(data, dict) else None
+            if isinstance(items, dict):
+                items = [items]
+            for node in items or []:
+                if self._is_match(node, cid):
+                    rec = self._record(cid, node)
+                    return self.ok(cid, rec, str(r.url), {"id": node.get("id"),
+                                                          "endpoint": path})
+        return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value, error=last)
 
+    @staticmethod
+    def _is_match(node: dict, cid: CanonicalId) -> bool:
+        want = compact(cid.value)
+        hay = " ".join(compact(str(node.get(k) or "")) for k in
+                       ("external_id", "title", "slug", "sku", "code"))
+        return want in hay
+
+    def parse(self, cid, body, final_url):  # pragma: no cover - API provider
+        return None
+
+    def _record(self, cid: CanonicalId, n: dict) -> RawRecord:
         rec = RawRecord(provider=self.name, canonical_id=cid.value)
-        # the API may wrap the payload: {"videos": [...]} or an object
-        node = data
-        if isinstance(node, dict) and "videos" in node and isinstance(node["videos"], list) and node["videos"]:
-            node = node["videos"][0]
-        if not isinstance(node, dict):
-            return None
-
-        rec.title_original = node.get("title") or node.get("name")
-        rec.title_lang = node.get("language", "en")
-        rec.studio_original = (node.get("studio") or
-                               (node.get("studioInfo") or {}).get("name"))
-        rd = node.get("releaseDate") or node.get("release_date")
-        if rd:
-            rec.release_date = rd[:10] if isinstance(rd, str) else str(rd)
-        rec.overview_original = node.get("description") or node.get("plot")
-
-        for g in node.get("genres", []) or []:
-            term = g.get("name") if isinstance(g, dict) else g
-            if term:
-                rec.genres.append({"original": term, "lang": "en"})
-        for a in node.get("actors", []) or []:
-            name = a.get("name") if isinstance(a, dict) else a
+        title = strip_id_prefix(clean_text(n.get("title")), cid)
+        if has_cjk(title):
+            rec.title_original, rec.title_lang = title, "ja"
+        else:
+            rec.title_en = title or None
+        desc = clean_text(n.get("description"))
+        if desc:
+            if has_cjk(desc):
+                rec.overview_original = desc
+            else:
+                rec.overview_en = desc
+        rec.release_date = iso_date(n.get("date") or n.get("release_date"))
+        if n.get("duration"):
+            rec.runtime = minutes(f"{n['duration']} sec")
+        site = n.get("site") or {}
+        if isinstance(site, dict) and site.get("name"):
+            rec.studio_original = site["name"]
+        for t in n.get("tags") or []:
+            name = t.get("name") if isinstance(t, dict) else t
             if name:
-                role = (a.get("role") if isinstance(a, dict) else "") or "actor"
-                rec.people.append({"name": name, "name_lang": "en", "role": role})
+                rec.genres.append({"original": name, "lang": "en", "en": name})
+        for p in n.get("performers") or []:
+            if not isinstance(p, dict):
+                continue
+            parent = p.get("parent") if isinstance(p.get("parent"), dict) else {}
+            name = parent.get("name") or p.get("name")
+            if name:
+                rec.people.append({"name": name, "name_lang": "en", "name_en": name,
+                                   "role": "actor"})
+        for d in n.get("directors") or []:
+            if isinstance(d, dict) and d.get("name"):
+                rec.director = rec.director or d["name"]
+                rec.people.append({"name": d["name"], "name_lang": "en",
+                                   "name_en": d["name"], "role": "director"})
 
-        poster = node.get("poster") or node.get("image")
-        if isinstance(poster, dict):
-            poster = poster.get("url")
+        def pick(v):
+            if isinstance(v, dict):
+                return v.get("full") or v.get("large") or v.get("medium")
+            return v
+
+        poster = pick(n.get("posters")) or n.get("poster")
         if poster:
-            rec.images.append({"kind": "poster", "url": urljoin(self.base_url, poster)})
-
-        if not (rec.title_original or rec.genres):
-            return None
-        rec.raw = {"url": final_url, "title": rec.title_original}
-        return ProviderResult(verdict=Verdict.SUCCESS, canonical_id=cid.value, record=rec)
+            rec.images.append({"kind": "poster", "url": poster})
+        bg = pick(n.get("background")) or n.get("image")
+        if bg:
+            rec.images.append({"kind": "cover", "url": bg})
+        return rec

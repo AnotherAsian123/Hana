@@ -1,77 +1,92 @@
-"""JavFree provider — FC2-PPV / FC2-DV aggregator (javfree.me).
+"""JavFree provider — FC2-PPV / uncensored aggregator (javfree.me, WordPress).
 
-From the MetaTube baseline: javfree.me, priority 993 in MetaTube's scheme.
-It aggregates FC2-PPV (``fc2ppv-XXXXXXX``), FC2-DV (``fc2dv-XXXXXXX``) and a
-few other series. The detail URL is ``/jav/{id}``; search is ``/?s={id}``.
+Only consulted for ids the main sources do not carry (FC2-PPV, and as a
+fallback for anything else that came back empty). Flow: WordPress search
+``/?s={ID}`` -> first post whose title contains the id -> parse the post.
+
+Being a blog, it has no structured fields: we take the post title, the
+category/tag links as genres, the first large image in the post as the
+cover, and the publish date only as a last-resort release date.
 """
 from __future__ import annotations
 
 import re
 from typing import Optional
 
-from ..models import CanonicalId, ProviderResult, RawRecord, Verdict
-from ..providers.base import Provider, register, urljoin
+from bs4 import BeautifulSoup
+
+from ..models import CanonicalId, ProviderResult, RawRecord, has_cjk
+from .base import (Provider, clean_text, compact, iso_date, register,
+                   strip_id_prefix, urljoin)
+
+_SKIP_TAGS = {"uncensored", "censored", "fc2", "fc2-ppv", "fc2ppv", "jav", "hd",
+              "download", "torrent", "free", "video", "amateur jav"}
 
 
 @register
 class JavFreeProvider(Provider):
     name = "javfree"
-    base_url = "https://www.javfree.me"
-    priority = 300  # below JavBus/FANZA; covers the FC2 universe
+    base_url = "https://javfree.me"
+    challenge_markers = ("captcha", "verify you are human", "unusual traffic",
+                         "just a moment", "cf-chl")
+    wait_selector = "article"
 
-    challenge_markers = ("captcha", "verify you are human", "unusual traffic")
+    def supports(self, cid: CanonicalId) -> bool:
+        # FC2 and the numeric uncensored studios are what JavFree adds over
+        # FANZA/JavBus; skipping the rest saves a search request per title
+        return bool(cid.value.startswith(("FC2-", "HEYZO-")) or re.match(r"^\d{6}[-_]\d+$", cid.value))
 
-    @staticmethod
-    def _looks_like_fc2(raw: str) -> bool:
-        return re.match(r"^(fc2[-_ ]?(ppv|dv)?[-_ ]?)?\d{5,8}$",
-                        raw.strip().lower().replace(" ", "")) is not None
+    def search_url(self, cid: CanonicalId) -> str:
+        q = cid.value
+        if q.startswith("FC2-PPV-"):
+            q = "FC2-PPV-" + cid.number
+        return f"{self.base_url}/?s={q}"
 
-    def detail_url(self, cid: CanonicalId) -> Optional[str]:
-        if self._looks_like_fc2(cid.value):
-            return f"{self.base_url}/jav/{cid.value.lower()}"
-        return None
-
-    def search_url(self, cid: CanonicalId) -> Optional[str]:
-        if self._looks_like_fc2(cid.value):
-            return f"{self.base_url}/?s={cid.value}"
+    def extract_detail_link(self, cid: CanonicalId, html: str, page_url: str) -> Optional[str]:
+        soup = BeautifulSoup(html, "lxml")
+        want = compact(cid.value)
+        alt = compact(cid.number) if cid.value.startswith("FC2") else None
+        for a in soup.select("article a[href], h2 a[href], h3 a[href], .entry-title a[href]"):
+            text = compact(a.get_text() + " " + (a.get("title") or "") + " " + a["href"])
+            if want in text or (alt and alt in text and "fc2" in text):
+                return urljoin(page_url, a["href"])
         return None
 
     def parse(self, cid: CanonicalId, body: bytes, final_url: str) -> Optional[ProviderResult]:
-        html = body.decode("utf-8", "ignore")
-        rec = RawRecord(provider=self.name, canonical_id=cid.value)
-
-        title = self._meta(html, "og:title")
-        if title:
-            rec.title_original = title
-
-        rec.studio_original = self._meta(html, "og:site_name") or "FC2"
-
-        g = re.search(r'<ul[^>]*class="[^"]*genre[^"]*"[^>]*>(.*?)</ul>', html, re.S)
-        if g:
-            for tag in re.findall(r'<a[^>]*>(.*?)</a>', g.group(1), re.S):
-                t = re.sub(r"<[^>]+>", "", tag).strip()
-                if t:
-                    rec.genres.append({"original": t, "lang": "en"})
-
-        s = re.search(r'<ul[^>]*class="[^"]*actor[^"]*"[^>]*>(.*?)</ul>', html, re.S)
-        if s:
-            for name in re.findall(r'<a[^>]*>(.*?)</a>', s.group(1), re.S):
-                n = re.sub(r"<[^>]+>", "", name).strip()
-                if n:
-                    rec.people.append({"name": n, "name_lang": "en", "role": "actor"})
-
-        rec.overview_original = self._meta(html, "description")
-
-        poster = self._meta(html, "og:image")
-        if poster:
-            rec.images.append({"kind": "poster", "url": urljoin(self.base_url, poster)})
-
-        if not (rec.title_original or rec.genres):
+        soup = BeautifulSoup(body.decode("utf-8", "ignore"), "lxml")
+        h1 = soup.select_one("h1.entry-title") or soup.select_one("article h1") or soup.find("h1")
+        title = clean_text(h1.get_text()) if h1 else ""
+        if not title:
+            og = soup.find("meta", attrs={"property": "og:title"})
+            title = clean_text(og.get("content")) if og else ""
+        want = compact(cid.value)
+        if not title or (want not in compact(title) and compact(cid.number) not in compact(title)):
             return None
-        rec.raw = {"url": final_url, "title": rec.title_original}
-        return ProviderResult(verdict=Verdict.SUCCESS, canonical_id=cid.value, record=rec)
+        rec = RawRecord(provider=self.name, canonical_id=cid.value)
+        title = strip_id_prefix(title, cid)
+        title = re.sub(r"^(?:FC2[- ]?PPV[- ]?)?\d{5,8}\s*", "", title).strip() or title
+        if has_cjk(title):
+            rec.title_original, rec.title_lang = title, "ja"
+        else:
+            rec.title_en = title
 
-    @staticmethod
-    def _meta(html: str, prop: str) -> Optional[str]:
-        m = re.search(r'<meta[^>]*property="og:' + re.escape(prop) + r'"[^>]*content="([^"]*)"', html)
-        return m.group(1) if m else None
+        content = soup.select_one(".entry-content") or soup.select_one("article") or soup
+        for a in soup.select('a[rel~="tag"], a[rel~="category"], .tags a, .cat-links a'):
+            t = clean_text(a.get_text())
+            if t and t.lower() not in _SKIP_TAGS and compact(t) != want and len(t) <= 40:
+                rec.genres.append({"original": t, "lang": "ja" if has_cjk(t) else "en"})
+
+        for img in content.find_all("img"):
+            src = img.get("data-src") or img.get("data-lazy-src") or img.get("src") or ""
+            if src and not src.startswith("data:") and not re.search(r"(logo|icon|avatar|banner)", src, re.I):
+                rec.images.append({"kind": "cover", "url": urljoin(final_url, src),
+                                   "referer": self.base_url + "/"})
+                break
+
+        meta_date = soup.find("meta", attrs={"property": "article:published_time"})
+        t = soup.find("time")
+        rec.release_date = iso_date((meta_date or {}).get("content") if meta_date else
+                                    (t.get("datetime") if t else None))
+        if cid.value.startswith("FC2"):
+            rec.studio_original = "FC2"
+        return self.ok(cid, rec, final_url)

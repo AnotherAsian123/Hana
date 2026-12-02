@@ -5,4 +5,4 @@ merges across providers with per-field provenance, translates JP/CN to EN,
 and serves it to a Jellyfin plugin over a stable REST API.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

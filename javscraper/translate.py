@@ -1,318 +1,364 @@
-"""JP/CN -> EN translation.
+"""JP/CN -> EN translation via LocalAI (OpenAI-compatible), with caching.
 
-Strategy (per the settled design):
-1. **Closed-set genre dictionary** first. Genre terms are a bounded set that
-   maps 1:1 to English and must not be re-LLM'd on every run. ``translate_genre``
-   checks the loaded dictionary, then the DB cache.
-2. **DB cache by source-text hash** second, so recurring titles/summaries are
-   translated once and reused.
-3. **LocalAI (OpenAI-compatible)** as the offline translator, with the result
-   written back to the cache. A cloud API is the optional fallback if LocalAI
-   is unavailable.
+Order of preference for every field:
 
-Every translated field is stored in the DB so reads are a plain lookup — no
-translation ever happens at read time.
+1. English supplied by a provider (JavBus /en/ genre + star names, ThePornDB
+   tags, performers and descriptions) — exact and free.
+2. The closed-set genre dictionary (``genre_dict.json``) for genres.
+3. The DB cache (keyed by source-text hash + kind) — anything translated
+   once is never sent to the model again.
+4. LocalAI. Genres are sent as one batched JSON request per release; titles,
+   overviews and studio/label/series names one call each; actress names are
+   romanized with the kana reading as a hint when FANZA provides it.
+
+Notes for Gemma-family models on LocalAI:
+- Gemma chat templates have no ``system`` role, so instructions are sent in
+  the user turn (works with every template).
+- Any ``<think>...</think>`` / reasoning preamble is stripped.
+- Requests are serialized (``llm_concurrency``, default 1) so a single GPU
+  is not thrashed during batch scrapes.
+- If the configured model name is not loaded, the closest model reported by
+  ``/v1/models`` is used and a warning is logged.
+
+Outputs that still contain Japanese/Chinese characters are retried once with
+a stricter prompt and otherwise discarded (left for the backfill pass) rather
+than stored as a bad "translation".
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import os
-from typing import Optional
+import re
+from typing import Any, Optional
 
 import httpx
 
-from .config import TranslateConfig
+from .config import Config, TranslateConfig, resolve_path
 from .db import Database
-from .models import text_hash
+from .models import has_cjk, text_hash
 
 log = logging.getLogger("javscraper.translate")
 
-# Seed closed-set genre dictionary. Keep this a *small, correct* seed — the
-# authoritative set is ``genre_dict.json`` (which takes precedence) and grows
-# from what providers actually return. The scraper logs any genre it had to
-# fall back to the LLM for, so the dictionary can be curated from the log.
-# Keys are the original term (any language) mapped to English.
+# Small built-in seed; genre_dict.json (shipped next to config.yaml) is the
+# authoritative, user-extendable map and is merged over this.
 DEFAULT_GENRE_DICT: dict[str, str] = {
-    # --- core Japanese genres (JavBus / FANZA vocabulary) ---
-    "18禁": "Adult",
-    "S級": "S-grade",
-    "S級女優": "S-grade Actress",
-    "3D": "3D",
-    "おっぱい": "Boobs",
-    "お姉さん": "Big Sister",
-    "きもだめし": "Mildly Disturbing",
-    "すけべ": "Lewd",
-    "せくしー": "Sexy",
-    "セクシー": "Sexy",
-    "セクシー系": "Sexy",
-    "シチュエーション": "Situation",
-    "シチュエーション系": "Situation",
-    "シチュホロ": "Situation",
-    "シスター": "Sister",
-    "コスプレ": "Cosplay",
-    "コスプレ系": "Cosplay",
-    "コスプレ系H": "Cosplay",
-    "グループ": "Group",
-    "グループ系": "Group",
-    "ギャル": "Gal",
-    "グラビア": "Gravure",
-    "タレント": "Talent",
-    "女優": "Actress",
-    "女優系": "Actress",
-    "熟女": "MILF",
-    "若妻": "Young Wife",
-    "人妻": "MILF",
-    "OL": "Office Lady",
-    "OL系": "Office Lady",
-    "女教師": "Female Teacher",
-    "先生": "Teacher",
-    "先生系": "Teacher",
-    "看護師": "Nurse",
-    "ドクター": "Doctor",
-    "ドクター系": "Doctor",
-    "メイド": "Maid",
-    "メイド系": "Maid",
-    "メイドカフェ": "Maid Cafe",
-    "バニーガール": "Bunny Girl",
-    "バニーガール系": "Bunny Girl",
-    "パンチラ": "Panty Flash",
-    "パニチ": "Panty Flash",
-    "パニチ系": "Panty Flash",
-    "尻": "Ass",
-    "尻系": "Ass",
-    "尻オバケ": "Big Ass",
-    "巨尻": "Big Ass",
-    "巨乳": "Big Tits",
-    "巨乳系": "Big Tits",
-    "美巨乳": "Big Tits",
-    "天然巨乳": "Big Tits",
-    "豊胸": "Implants",
-    "小尻": "Small Ass",
-    "小胸": "Small Tits",
-    "小胸系": "Small Tits",
-    "貧乳": "Small Tits",
-    "チンポ": "Dick",
-    "ちんぽ": "Dick",
-    "ちんぽまみれ": "Dick Covered",
-    "ちんぽまみれ系": "Dick Covered",
-    "ちんぽまみれ系H": "Dick Covered",
-    "ちんぽフェチ": "Dick Fetish",
-    "ちくび": "Pec",
-    "チクビ": "Pec",
-    "尻穴": "Anal",
-    "アナル": "Anal",
-    "アナル系": "Anal",
-    "アナル穴": "Anal",
-    "中出し": "Creampie",
-    "中出し系": "Creampie",
-    "中出し系H": "Creampie",
-    "生中出し": "Creampie",
-    "生ハメ": "No Contraceptive",
-    "ノーコン": "No Contraceptive",
-    "ノーパン": "No Panties",
-    "ノーパン系": "No Panties",
-    "ノーパンOL": "No Panties Office Lady",
-    "ノーブラ": "No Bra",
-    "ノーブラ系": "No Bra",
-    "全裸": "Full Nude",
-    "ヌード": "Nude",
-    "ヌード系": "Nude",
-    "お見舞い": "Visitation",
-    "お風呂": "Bath",
-    "温泉": "Onsen",
-    "入浴": "Bath",
-    "サウナ": "Sauna",
-    "プール": "Pool",
-    "水着": "Swimsuit",
-    "水着系": "Swimsuit",
-    "ビーチ": "Beach",
-    "ビーチ系": "Beach",
-    "プール系": "Pool",
-    "プールサイド": "Poolside",
-    "プールサイド系": "Poolside",
-    "屋上": "Rooftop",
-    "屋上系": "Rooftop",
-    "オフィス": "Office",
-    "オフィス系": "Office",
-    "会社": "Company",
-    "会社系": "Company",
-    "職場": "Workplace",
-    "職場系": "Workplace",
-    "会社員": "Office Worker",
-    "会社員系": "Office Worker",
-    "サラリーマン": "Salaryman",
-    "サラリーマン系": "Salaryman",
-    "社長": "CEO",
-    "社長系": "CEO",
-    "部長": "Department Head",
-    "部長系": "Department Head",
-    "課長": "Section Chief",
-    "課長系": "Section Chief",
-    "上司": "Boss",
-    "上司系": "Boss",
-    "部下": "Subordinate",
-    "部下系": "Subordinate",
-    "同僚": "Colleague",
-    "同僚系": "Colleague",
-    "後輩": "Junior",
-    "後輩系": "Junior",
-    "先輩": "Senior",
-    "先輩系": "Senior",
-    "同級生": "Classmate",
-    "同級生系": "Classmate",
-    "同窓会": "Reunion",
-    "同窓会系": "Reunion",
-    "卒業式": "Graduation",
-    "卒業式系": "Graduation",
-    "入試": "Entrance Exam",
-    "入試系": "Entrance Exam",
-    "試験": "Exam",
-    "試験系": "Exam",
-    "テスト": "Exam",
-    "テスト系": "Exam",
-    "レポート": "Report",
-    "レポート系": "Report",
-    "課題": "Assignment",
-    "課題系": "Assignment",
-    "宿題": "Homework",
-    "宿題系": "Homework",
-    "勉強": "Studying",
-    "勉強系": "Studying",
-    "自習": "Self Study",
-    "自習系": "Self Study",
-    "自習室": "Study Room",
-    "自習室系": "Study Room",
-    "図書館": "Library",
-    "図書館系": "Library",
-    "図書室": "Library Room",
-    "図書室系": "Library Room",
-    "資料室": "Archive Room",
-    "資料室系": "Archive Room",
-    "研究室": "Lab",
-    "研究室系": "Lab",
-    "実験": "Experiment",
-    "実験系": "Experiment",
-    "実験室": "Lab",
-    "実験室系": "Lab",
-    "研究室の女": "Lab Girl",
-    "研究室の女系": "Lab Girl",
-    "教授": "Professor",
-    "教授系": "Professor",
-    "教官": "Instructor",
-    "教官系": "Instructor",
-    "指導教員": "Advisor",
-    "指導教員系": "Advisor",
-    "指導教諭": "Advisor",
-    "指導教諭系": "Advisor",
-    "指導先生": "Advisor",
-    "指導先生系": "Advisor",
-    "先生と": "With Teacher",
-    "先生と系": "With Teacher",
-    "先生との": "With Teacher",
-    "先生との系": "With Teacher",
-    "先生と私": "Teacher and Me",
-    "先生と私系": "Teacher and Me",
-    "先生と二人きり": "Teacher Alone With Me",
-    "先生と二人きり系": "Teacher Alone With Me",
-    "先生と二人きりの夜": "Teacher Alone With Me at Night",
-    "先生と二人きりの夜系": "Teacher Alone With Me at Night",
+    "ハイビジョン": "HD", "4K": "4K", "VR専用": "VR Only", "独占配信": "Exclusive Distribution",
+    "単体作品": "Featured Actress", "巨乳": "Big Tits", "中出し": "Creampie",
+    "美少女": "Beautiful Girl", "痴女": "Slut", "人妻・主婦": "Married Woman",
+    "熟女": "Mature Woman", "フェラ": "Blowjob", "騎乗位": "Cowgirl", "潮吹き": "Squirting",
+    "デビュー作品": "Debut Production", "ベスト・総集編": "Best / Omnibus",
+    "4時間以上作品": "Over 4 Hours", "スレンダー": "Slender", "美乳": "Beautiful Breasts",
+    "女子校生": "School Girls", "制服": "Uniform", "コスプレ": "Cosplay", "OL": "Office Lady",
+    "ナース・看護婦": "Nurse", "女教師": "Female Teacher", "メイド": "Maid", "ギャル": "Gal",
+    "素人": "Amateur", "ナンパ": "Picking Up Girls", "企画": "Variety", "アナル": "Anal",
+    "レズビアン": "Lesbian", "主観": "POV", "手コキ": "Handjob", "パイズリ": "Titty Fuck",
+    "顔射": "Facial", "ぶっかけ": "Bukkake", "3P・4P": "Threesome / Foursome", "乱交": "Orgy",
+    "寝取り・寝取られ・NTR": "Cuckold (NTR)", "ドラマ": "Drama", "サンプル動画": "Sample Video",
+    "単體作品": "Featured Actress", "高畫質": "HD", "中文字幕": "Chinese Subtitles",
+    "無碼": "Uncensored", "無修正": "Uncensored", "字幕": "Subtitles",
+}
+
+_THINK = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)
+_LEADS = re.compile(r"^\s*(?:english(?: translation)?|translation|title|name|answer)\s*[:：]\s*", re.I)
+_MASK_NOTE = ("Japanese adult titles often mask words with ○ ● ◯ ※ or ＊ (e.g. 中●し = 中出し); "
+              "infer the intended word. ")
+
+
+def _clean_output(s: str) -> str:
+    s = _THINK.sub("", s or "")
+    s = re.sub(r"^```(?:\w+)?\s*|\s*```$", "", s.strip())
+    s = _LEADS.sub("", s.strip())
+    s = s.strip().strip('"“”「」『』').strip()
+    return s
+
+
+def _extract_json(s: str) -> Optional[Any]:
+    s = _clean_output(s)
+    for opener, closer in (("{", "}"), ("[", "]")):
+        a, b = s.find(opener), s.rfind(closer)
+        if a != -1 and b > a:
+            try:
+                return json.loads(s[a:b + 1])
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+PROMPTS = {
+    "title": ("You translate Japanese adult video (JAV) titles into natural, fluent English "
+              "for a media library. Translate faithfully and explicitly — do not censor, "
+              "soften, summarize or add commentary. Keep actress names romanized "
+              "(given name first). Keep release codes unchanged. " + _MASK_NOTE +
+              "Reply with the English title only, on one line."),
+    "overview": ("You translate Japanese adult video (JAV) plot descriptions into natural "
+                 "English. Translate faithfully and explicitly — do not censor, summarize or "
+                 "add commentary. " + _MASK_NOTE +
+                 "Reply with the English text only."),
+    "name": ("Romanize this Japanese AV actress/director name into the standard English form "
+             "used by JAV databases: modified Hepburn, given name first, family name last, "
+             "capitalized (e.g. 三上悠亜 -> Yua Mikami, 河北彩花 -> Saika Kawakita). If the name "
+             "is a single stage name, romanize it as-is. Reply with the romanized name only."),
+    "studio": ("Give the English name of this Japanese adult video studio, label or series. "
+               "Use the official English/romanized brand name if one exists (e.g. エスワン "
+               "ナンバーワンスタイル -> S1 NO.1 STYLE, ムーディーズ -> MOODYZ), otherwise translate it. "
+               "Reply with the name only."),
+    "genre": ("Translate each Japanese/Chinese adult video genre tag into the short English "
+              "genre name used by JAV databases (Title Case, 1-4 words, explicit terms are "
+              "fine). Reply with ONLY a JSON object mapping each input tag to its English name."),
 }
 
 
 class Translator:
     def __init__(self, cfg: TranslateConfig, db: Database,
-                 genre_dict: Optional[dict[str, str]] = None):
+                 genre_dict: Optional[dict[str, str]] = None,
+                 root_cfg: Optional[Config] = None):
         self.cfg = cfg
         self.db = db
         self.genre = dict(DEFAULT_GENRE_DICT)
-        if genre_dict:
+        self._genre_lower: dict[str, str] = {}
+        if genre_dict is not None:
             self.genre.update(genre_dict)
         else:
-            self._load_genre_dict_file()
+            self._load_genre_dict_file(root_cfg)
+        self._reindex()
+        self._sem = asyncio.Semaphore(max(1, int(cfg.llm_concurrency or 1)))
+        self._model: Optional[str] = None
+        self._client: Optional[httpx.AsyncClient] = None
+        self.stats = {"llm_calls": 0, "llm_failures": 0, "cache_hits": 0, "dict_hits": 0}
 
-    def _load_genre_dict_file(self) -> None:
-        if not self.cfg.genre_dict:
+    # ---- setup ----------------------------------------------------------
+
+    def _load_genre_dict_file(self, root_cfg: Optional[Config]) -> None:
+        path = resolve_path(root_cfg or Config(), self.cfg.genre_dict) if self.cfg.genre_dict else None
+        if not path:
+            log.warning("genre dictionary %r not found; using built-in seed only",
+                        self.cfg.genre_dict)
             return
-        path = self.cfg.genre_dict
-        if not os.path.isabs(path):
-            path = os.path.join(os.path.dirname(__file__), path)
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                if isinstance(data, dict):
-                    self.genre.update(data)
-            except Exception as exc:  # pragma: no cover
-                log.warning("could not load genre dict %s: %s", path, exc)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                self.genre.update({k: v for k, v in data.items() if isinstance(v, str)})
+                log.info("loaded %d genre translations from %s", len(data), path)
+        except Exception as exc:  # pragma: no cover
+            log.warning("could not load genre dict %s: %s", path, exc)
 
-    # ---- public API ---------------------------------------------------
+    def _reindex(self) -> None:
+        self._genre_lower = {k.strip().lower(): v for k, v in self.genre.items()}
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self.cfg.llm_base_url.rstrip("/"),
+                headers={"Authorization": f"Bearer {self.cfg.llm_api_key}"},
+                timeout=httpx.Timeout(self.cfg.llm_timeout, connect=10.0),
+                trust_env=False)   # LAN call: never via a proxy
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    @property
+    def llm_enabled(self) -> bool:
+        return bool(self.cfg.enabled and self.cfg.llm_base_url)
+
+    async def list_models(self) -> list[str]:
+        r = await self._http().get("/models")
+        r.raise_for_status()
+        return [m.get("id") for m in (r.json().get("data") or []) if m.get("id")]
+
+    async def resolve_model(self) -> str:
+        if self._model:
+            return self._model
+        want = self.cfg.llm_model
+        if not self.cfg.llm_model_autodetect:
+            self._model = want
+            return want
+        try:
+            models = await self.list_models()
+        except Exception as exc:
+            log.warning("LocalAI /models unavailable (%s); using %r as configured", exc, want)
+            return want     # not cached: retry discovery next time
+        self._model = pick_model(want, models)
+        if self._model != want:
+            log.warning("model %r not loaded in LocalAI; using closest match %r (available: %s)",
+                        want, self._model, ", ".join(models))
+        return self._model
+
+    async def health(self) -> dict:
+        out: dict[str, Any] = {"enabled": self.llm_enabled, "url": self.cfg.llm_base_url,
+                               "configured_model": self.cfg.llm_model}
+        if not self.llm_enabled:
+            return out
+        try:
+            out["available_models"] = await self.list_models()
+            out["model"] = await self.resolve_model()
+            out["reachable"] = True
+            sample = await self._chat(PROMPTS["title"], "巨乳の女教師", max_tokens=48)
+            out["sample"] = {"巨乳の女教師": sample}
+        except Exception as exc:
+            out["reachable"] = False
+            out["error"] = str(exc)
+        out["stats"] = self.stats
+        return out
+
+    # ---- low level ------------------------------------------------------
+
+    async def _chat(self, instructions: str, text: str, *, max_tokens: Optional[int] = None,
+                    json_mode: bool = False) -> Optional[str]:
+        model = await self.resolve_model()
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": f"{instructions}\n\n{text}"}],
+            "temperature": self.cfg.llm_temperature,
+            "max_tokens": max_tokens or self.cfg.llm_max_tokens,
+            "stream": False,
+        }
+        async with self._sem:
+            for attempt in (1, 2):
+                try:
+                    self.stats["llm_calls"] += 1
+                    r = await self._http().post("/chat/completions", json=payload)
+                    if r.status_code >= 500 and attempt == 1:
+                        await asyncio.sleep(2)
+                        continue
+                    r.raise_for_status()
+                    data = r.json()
+                    content = data["choices"][0]["message"].get("content") or ""
+                    return content if json_mode else _clean_output(content)
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    if attempt == 1:
+                        await asyncio.sleep(2)
+                        continue
+                    self.stats["llm_failures"] += 1
+                    log.warning("LocalAI request failed: %s", exc)
+                    return None
+                except Exception as exc:
+                    self.stats["llm_failures"] += 1
+                    log.warning("LocalAI request failed: %s", exc)
+                    return None
+        return None
+
+    def _cache_get(self, text: str, key: str) -> Optional[str]:
+        row = self.db.get_translation(text_hash(text, key))
+        if row and row.get("target"):
+            self.stats["cache_hits"] += 1
+            return row["target"]
+        return None
+
+    def _cache_put(self, text: str, key: str, target: str, via: str) -> None:
+        self.db.put_translation(text, key, target, self.cfg.target_lang, via)
+
+    # ---- public API -----------------------------------------------------
 
     def translate_genre(self, term: str, lang: str = "ja") -> str:
-        """Translate a single genre term (closed set). Falls back to the term
-        itself if unknown — never invents an English equivalent."""
-        term = term.strip()
+        """Dictionary/cache lookup only (sync). Returns the term itself when
+        unknown — use :meth:`translate_genres` to fill gaps via the LLM."""
+        term = (term or "").strip()
         if not term:
             return term
-        # exact match
-        if term in self.genre:
-            return self.genre[term]
-        # case-insensitive match
-        for k, v in self.genre.items():
-            if k.lower() == term.lower():
-                return v
-        # cached LLM translation?
-        cached = self.db.get_translation(text_hash(term, lang))
-        if cached and cached.get("target"):
-            return cached["target"]
-        # last resort: return the original term (better than a guess)
-        return term
+        hit = self.genre.get(term) or self._genre_lower.get(term.lower())
+        if hit:
+            self.stats["dict_hits"] += 1
+            return hit
+        cached = self._cache_get(term, lang) or self._cache_get(term, "genre")
+        return cached or term
 
-    async def translate(self, text: str, lang: str = "ja",
-                        kind: str = "text") -> str:
-        """Translate free text. Closed-set genres should use
-        :meth:`translate_genre`. Caches results in the DB."""
+    async def translate_genres(self, terms: list[str]) -> dict[str, str]:
+        """Translate genre tags; dictionary + cache first, one batched LLM
+        call for the rest. Returns {term: english} for terms resolved."""
+        out: dict[str, str] = {}
+        todo: list[str] = []
+        for t in dict.fromkeys(x.strip() for x in terms if x and x.strip()):
+            if not has_cjk(t):
+                out[t] = t
+                continue
+            hit = self.translate_genre(t)
+            if hit != t:
+                out[t] = hit
+            else:
+                todo.append(t)
+        if not todo or not (self.llm_enabled and self.cfg.genres):
+            return out
+        reply = await self._chat(PROMPTS["genre"], json.dumps(todo, ensure_ascii=False),
+                                 json_mode=True,
+                                 max_tokens=min(self.cfg.llm_max_tokens, 40 + 24 * len(todo)))
+        data = _extract_json(reply or "")
+        if isinstance(data, list) and len(data) == len(todo):
+            data = dict(zip(todo, data))
+        if isinstance(data, dict):
+            for t in todo:
+                v = data.get(t)
+                if isinstance(v, str):
+                    v = _clean_output(v)
+                    if v and not has_cjk(v) and len(v) <= 60:
+                        out[t] = v
+                        self._cache_put(t, "genre", v, "llm")
+                        log.info("genre via LLM: %s -> %s (add to genre_dict.json to pin it)", t, v)
+        # anything the batch missed: one-by-one
+        for t in todo:
+            if t not in out:
+                v = await self.translate(t, kind="genre_single")
+                if v and v != t:
+                    out[t] = v
+        return out
+
+    async def translate(self, text: str, lang: str = "ja", kind: str = "title",
+                        hint: Optional[str] = None) -> Optional[str]:
+        """Translate free text. Returns ``None`` when no trustworthy English
+        could be produced (caller keeps the original and retries later)."""
         text = (text or "").strip()
         if not text:
-            return text
-        if not self.cfg.enabled:
-            return text
-        h = text_hash(text, lang)
-        cached = self.db.get_translation(h)
-        if cached and cached.get("target"):
-            return cached["target"]
-        if not self.cfg.llm_base_url:
-            return text
-        out = await self._llm_translate(text, lang)
-        if out and out.strip():
-            self.db.put_translation(text, lang, out.strip(),
-                                    self.cfg.target_lang, "llm")
-            return out.strip()
-        return text
-
-    async def _llm_translate(self, text: str, lang: str) -> Optional[str]:
-        try:
-            async with httpx.AsyncClient(
-                    base_url=self.cfg.llm_base_url,
-                    headers={"Authorization": f"Bearer {self.cfg.llm_api_key}"},
-                    timeout=httpx.Timeout(self.cfg.llm_timeout)) as client:
-                r = await client.post(
-                    "/chat/completions",
-                    json={
-                        "model": self.cfg.llm_model,
-                        "messages": [
-                            {"role": "system", "content":
-                             "You are a professional translator of adult-video "
-                             "metadata. Translate the user's text to English, "
-                             "preserving meaning and any release numbers. "
-                             "Return only the translation."},
-                            {"role": "user", "content": text},
-                        ],
-                        "temperature": 0.1,
-                    })
-                r.raise_for_status()
-                data = r.json()
-                return data["choices"][0]["message"]["content"]
-        except Exception as exc:  # pragma: no cover - network
-            log.warning("LLM translation failed: %s", exc)
             return None
+        if not has_cjk(text):
+            return text
+        key = f"{kind}:{lang}"
+        cached = self._cache_get(text, key)
+        if cached:
+            return cached
+        if not self.llm_enabled:
+            return None
+        if kind == "genre_single":
+            instructions = PROMPTS["genre"].replace(
+                "Reply with ONLY a JSON object mapping each input tag to its English name.",
+                "Reply with the English genre name only.")
+        else:
+            instructions = PROMPTS.get(kind, PROMPTS["title"])
+        body = text if not hint else f"{text}\n(reading: {hint})"
+        limit = {"title": 160, "name": 32, "studio": 48, "genre_single": 24}.get(kind)
+        out = await self._chat(instructions, body, max_tokens=limit)
+        if out and has_cjk(out):
+            out = await self._chat(instructions + " The answer MUST be written in English "
+                                   "(Latin letters) only.", body, max_tokens=limit)
+        if not out or has_cjk(out):
+            return None
+        if kind != "overview":
+            out = out.splitlines()[0].strip()
+        if len(out) > max(4 * len(text) + 80, 200) and kind != "overview":
+            return None
+        self._cache_put(text, key, out, "llm")
+        return out
+
+
+def pick_model(want: str, models: list[str]) -> str:
+    """Choose the LocalAI model id closest to ``want``."""
+    if not models:
+        return want
+    if want in models:
+        return want
+    norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())  # noqa: E731
+    w = norm(want)
+    for m in models:
+        if norm(m) == w or norm(re.sub(r"\.gguf$", "", m, flags=re.I)) == w:
+            return m
+    tokens = [t for t in re.split(r"[^a-z0-9]+", want.lower()) if len(t) > 1]
+
+    def score(m: str) -> tuple[int, int]:
+        ml = m.lower()
+        return (sum(1 for t in tokens if t in ml), -len(m))
+
+    best = max(models, key=score)
+    return best if score(best)[0] > 0 else want

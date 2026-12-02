@@ -1,12 +1,12 @@
-"""A polite, proxied async HTTP client.
+"""A polite async HTTP client.
 
-- All traffic goes through the Gluetun proxy by default (the scraper is
-  expected to run on the home LAN but *speak* through the VPN).
-- Per-domain courtesy rate limiting with jitter: no two requests to the same
-  host fire closer than ``min_interval`` seconds, plus a random jitter, so a
-  burst of work does not look like a scanner.
-- Cookie persistence per provider via a shared ``httpx.AsyncClient`` so
-  JavBus-style cookie gates (dv=1 / age=verified) are retained.
+- When Hana shares Gluetun's network namespace (recommended), all traffic
+  already exits through the VPN and ``proxy`` is empty. When Hana runs on a
+  normal bridge network, set ``proxy`` to Gluetun's HTTP proxy instead.
+- Per-domain courtesy rate limiting with jitter.
+- Cookie persistence per provider via one ``httpx.AsyncClient`` each.
+- ``trust_env=False`` so stray HTTP(S)_PROXY variables never leak traffic
+  around the VPN or send LAN calls into it.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import asyncio
 import random
 import time
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -21,16 +22,20 @@ from .config import NetConfig
 
 
 class RateLimiter:
-    """Per-host minimum spacing with jitter, safe across tasks."""
+    """Per-host minimum spacing with jitter, safe across tasks.
+
+    Each host has its own lock so a slow host never stalls the others.
+    """
 
     def __init__(self, min_interval: float, jitter: float):
         self.min_interval = min_interval
         self.jitter = jitter
         self._last: dict[str, float] = {}
-        self._lock = asyncio.Lock()
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def wait(self, host: str) -> None:
-        async with self._lock:
+        lock = self._locks.setdefault(host, asyncio.Lock())
+        async with lock:
             now = time.monotonic()
             last = self._last.get(host, 0.0)
             gap = self.min_interval + random.uniform(0.0, self.jitter)
@@ -40,8 +45,15 @@ class RateLimiter:
             self._last[host] = time.monotonic()
 
 
+def host_of(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or url
+    except ValueError:
+        return url
+
+
 class HttpClient:
-    """Wrapper around one or more ``httpx.AsyncClient`` instances."""
+    """Wrapper around one ``httpx.AsyncClient`` per provider."""
 
     def __init__(self, cfg: NetConfig):
         self.cfg = cfg
@@ -50,59 +62,39 @@ class HttpClient:
 
     def _client(self, provider: str) -> httpx.AsyncClient:
         if provider not in self._clients:
-            headers = {
-                "User-Agent": self.cfg.user_agent,
-                "Accept-Language": "en-US,en;q=0.9",
-            }
-            # provider-specific extra headers (cookies, referer) are set by
-            # the provider on each request to keep this class generic
             self._clients[provider] = httpx.AsyncClient(
                 proxy=self.cfg.proxy or None,
-                headers=headers,
+                headers={
+                    "User-Agent": self.cfg.user_agent,
+                    "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
+                    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+                },
                 timeout=httpx.Timeout(self.cfg.timeout, connect=15.0),
                 follow_redirects=True,
-                http2=False,
+                trust_env=False,
             )
         return self._clients[provider]
 
-    async def get(
-        self,
-        provider: str,
-        url: str,
-        *,
-        headers: Optional[dict[str, str]] = None,
-        params: Optional[dict] = None,
-    ) -> httpx.Response:
-        client = self._client(provider)
-        host = url.split("/")[2] if url.startswith("http") else provider
-        await self.limiter.wait(host)
-        return await client.get(url, headers=headers or {}, params=params or {})
+    async def get(self, provider: str, url: str, *,
+                  headers: Optional[dict[str, str]] = None,
+                  params: Optional[dict] = None) -> httpx.Response:
+        await self.limiter.wait(host_of(url))
+        return await self._client(provider).get(url, headers=headers or {}, params=params or None)
 
-    async def head(
-        self,
-        provider: str,
-        url: str,
-        *,
-        headers: Optional[dict[str, str]] = None,
-    ) -> httpx.Response:
-        client = self._client(provider)
-        host = url.split("/")[2] if url.startswith("http") else provider
-        await self.limiter.wait(host)
-        return await client.head(url, headers=headers or {}, follow_redirects=True)
+    async def post(self, provider: str, url: str, *,
+                   headers: Optional[dict[str, str]] = None,
+                   json: Optional[dict] = None,
+                   data: Optional[dict] = None) -> httpx.Response:
+        await self.limiter.wait(host_of(url))
+        return await self._client(provider).post(url, headers=headers or {}, json=json, data=data)
 
-    async def download(
-        self,
-        provider: str,
-        url: str,
-        *,
-        headers: Optional[dict[str, str]] = None,
-    ) -> bytes:
-        client = self._client(provider)
-        host = url.split("/")[2] if url.startswith("http") else provider
-        await self.limiter.wait(host)
-        r = await client.get(url, headers=headers or {})
+    async def download(self, provider: str, url: str, *,
+                       headers: Optional[dict[str, str]] = None) -> tuple[bytes, str]:
+        """Return ``(body, final_url)``; raises on HTTP errors."""
+        await self.limiter.wait(host_of(url))
+        r = await self._client(provider).get(url, headers=headers or {})
         r.raise_for_status()
-        return r.content
+        return r.content, str(r.url)
 
     async def aclose(self) -> None:
         for c in self._clients.values():

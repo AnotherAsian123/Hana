@@ -1,11 +1,12 @@
 """Core data models shared across the scraper.
 
-These are deliberately plain dataclasses with no external dependencies so the
-rest of the package can reason about them without importing a provider.
+Plain dataclasses with no external dependencies so the rest of the package
+can reason about them without importing a provider.
 """
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
@@ -16,28 +17,39 @@ class Verdict(Enum):
 
     SUCCESS = "success"        # 200 with usable content
     SOFT_BLOCK = "soft_block"  # 429 / rate limit / temporary block -> back off
-    CHALLENGE = "challenge"    # JS challenge / 302 to verify -> escalate tier
+    CHALLENGE = "challenge"    # JS challenge / redirect to verify -> escalate tier
     NOT_FOUND = "not_found"    # clean 404, no data for this ID
+    GEO_BLOCK = "geo_block"    # provider refuses this country (VPN exit wrong)
     ERROR = "error"            # unexpected failure
 
 
 @dataclass(frozen=True)
 class CanonicalId:
-    """A JAV release identifier split into its base number and variant suffixes.
+    """A release identifier split into its base number and variant suffixes.
 
     ``SSNI-672U4K`` -> ``base_id="SSNI-672"``, ``suffixes=("U", "4K")``.
-    The base id is the work's canonical identity; suffixes are a variant axis
-    (uncensored / AI-enhanced / 4K, ...) that keeps every version of the same
-    title linked to one record.
+    The base id is the work's identity; suffixes are a variant axis
+    (uncensored / AI-enhanced / 4K, ...) that keeps every version of a title
+    linked to one record. ``part`` is a multi-file marker (``-cd2``).
     """
 
     base_id: str
     suffixes: tuple[str, ...] = ()
+    part: Optional[str] = None
 
     @property
     def value(self) -> str:
         """The base id, the canonical key used everywhere."""
         return self.base_id
+
+    @property
+    def studio(self) -> str:
+        return self.base_id.rsplit("-", 1)[0] if "-" in self.base_id else self.base_id
+
+    @property
+    def number(self) -> str:
+        m = re.search(r"(\d+)$", self.base_id)
+        return m.group(1) if m else ""
 
     def full(self) -> str:
         return self.base_id + "".join(self.suffixes)
@@ -56,49 +68,53 @@ class RawRecord:
     canonical_id: str  # base_id
     title_original: Optional[str] = None
     title_lang: Optional[str] = None
-    title_en: Optional[str] = None  # reference English title (e.g. JavBus /en/ page)
+    title_en: Optional[str] = None  # provider-supplied English title, if any
     studio_original: Optional[str] = None
     label: Optional[str] = None
-    release_date: Optional[str] = None  # ISO-ish date string as found
+    series: Optional[str] = None
+    release_date: Optional[str] = None  # ISO date (YYYY-MM-DD) where possible
     overview_original: Optional[str] = None
     overview_en: Optional[str] = None
     director: Optional[str] = None
-    runtime: Optional[str] = None
-    # dicts: {original, lang, en} — en is filled in at scrape time and stored
-    genres: list[dict[str, str]] = field(default_factory=list)
-    # dicts: {name, name_lang, role}
-    people: list[dict[str, str]] = field(default_factory=list)
-    # dicts: {kind, url, width, height}
+    runtime: Optional[str] = None      # minutes, as a string
+    # dicts: {original, lang, en} — ``en`` may come from the provider (JavBus
+    # /en/, ThePornDB) or is filled in by the translator
+    genres: list[dict[str, Any]] = field(default_factory=list)
+    # dicts: {name, name_lang, name_en, role}
+    people: list[dict[str, Any]] = field(default_factory=list)
+    # dicts: {kind, url, width?, height?, referer?}
+    #   kind: "cover" (full landscape jacket), "poster" (portrait front),
+    #         "thumb" (small portrait), "banner"/"fanart"
     images: list[dict[str, Any]] = field(default_factory=list)
-    # the provider's raw response, kept for later re-merging
+    # the provider's raw response, kept for later re-merging / debugging
     raw: Optional[dict[str, Any]] = None
 
     def merged(self, other: "RawRecord") -> "RawRecord":
-        """Merge ``other`` into a copy of ``self``.
-
-        ``self`` has higher priority: any field ``self`` already has is kept,
-        missing fields are filled from ``other``. Lists are unioned by key.
-        Provenance is tracked by the merger, not here.
-        """
+        """Merge ``other`` into a copy of ``self`` (``self`` wins scalars)."""
         out = RawRecord(provider=self.provider, canonical_id=self.canonical_id)
-        for f in (
-            "title_original", "title_lang", "title_en", "studio_original", "label",
-            "release_date", "overview_original", "overview_en", "director", "runtime",
-        ):
+        for f in SCALAR_FIELDS:
             a = getattr(self, f)
             b = getattr(other, f)
             setattr(out, f, a if a not in (None, "") else b)
         out.genres = _merge_genres(self.genres, other.genres)
         out.people = _merge_people(self.people, other.people)
-        out.images = _merge_images(self.images, other.images)
+        out.images = list(self.images) + [i for i in other.images
+                                          if i.get("url") not in {x.get("url") for x in self.images}]
         out.raw = self.raw
         return out
 
 
-def _merge_genres(a: list[dict[str, str]], b: list[dict[str, str]]) -> list[dict[str, str]]:
+SCALAR_FIELDS = (
+    "title_original", "title_lang", "title_en", "studio_original", "label",
+    "series", "release_date", "overview_original", "overview_en", "director",
+    "runtime",
+)
+
+
+def _merge_genres(a: list[dict], b: list[dict]) -> list[dict]:
     """Union genre dicts by original term, preferring non-empty lang/en."""
     order: list[str] = []
-    seen: dict[str, dict[str, str]] = {}
+    seen: dict[str, dict] = {}
     for src in (a, b):
         for g in src:
             key = (g.get("original") or "").strip().lower()
@@ -126,13 +142,12 @@ def _merge_people(a: list[dict], b: list[dict]) -> list[dict]:
     return out
 
 
-def _merge_images(a: list[dict], b: list[dict]) -> list[dict]:
-    by_kind: dict[str, dict] = {}
-    for img in list(a) + list(b):
-        kind = img.get("kind", "poster")
-        if kind not in by_kind:
-            by_kind[kind] = img
-    return list(by_kind.values())
+_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ]")
+
+
+def has_cjk(text: Optional[str]) -> bool:
+    """True when ``text`` contains Japanese/Chinese characters."""
+    return bool(text and _CJK.search(text))
 
 
 def text_hash(text: str, lang: str) -> str:
