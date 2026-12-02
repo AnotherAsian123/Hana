@@ -30,6 +30,8 @@ translate:
   llm_timeout: 120
   llm_max_tokens: 1024
   llm_temperature: 0.1
+  llm_disable_thinking: true   # ask reasoning models (Gemma 4) to skip thinking
+  llm_reasoning_budget: 1024   # extra tokens if the model reasons anyway
   llm_concurrency: 1           # one GPU -> one request at a time
   titles: true
   overviews: true

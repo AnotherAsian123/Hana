@@ -427,6 +427,47 @@ class TestTranslator(unittest.TestCase):
         self.assertIsNone(run(t.translate("新人")))
         self.assertGreaterEqual(t.stats["llm_failures"], 1)
 
+    def test_reasoning_model_cut_off_then_escalates(self):
+        """Gemma-style: small budget -> all tokens spent in `reasoning`,
+        empty content, finish_reason=length (as seen on LocalAI)."""
+        bodies = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            if body["max_tokens"] < 500:
+                msg = {"role": "assistant", "content": "", "reasoning": "* Japanese: 巨乳..."}
+                return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": msg}]})
+            msg = {"role": "assistant", "content": "Busty Female Teacher", "reasoning": "..."}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": msg}]})
+        t = make_translator(self.cfg, self.db, httpx.MockTransport(handler))
+        self.assertEqual(run(t.translate("巨乳の女教師")), "Busty Female Teacher")
+        self.assertEqual(bodies[0]["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertGreater(bodies[1]["max_tokens"], bodies[0]["max_tokens"])
+        # later calls reserve reasoning headroom up front: one request, not two
+        n = len(bodies)
+        self.assertEqual(run(t.translate("新人女優")), "Busty Female Teacher")
+        self.assertEqual(len(bodies), n + 1)
+
+    def test_template_switch_rejected_is_dropped(self):
+        bodies = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            if "chat_template_kwargs" in body:
+                return httpx.Response(400, json={"error": "unknown field"})
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                                                          "message": {"content": "Rookie"}}]})
+        t = make_translator(self.cfg, self.db, httpx.MockTransport(handler))
+        self.assertEqual(run(t.translate("新人")), "Rookie")
+        self.assertEqual(run(t.translate("新人2")), "Rookie")
+        self.assertEqual(sum("chat_template_kwargs" in b for b in bodies), 1)
+
+    def test_unclosed_think_is_not_an_answer(self):
+        from hana.translate import _clean_output
+        self.assertEqual(_clean_output("<think>still reasoning about 巨乳"), "")
+
     def test_pick_model(self):
         from hana.translate import pick_model
         want = "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M"

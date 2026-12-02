@@ -167,6 +167,7 @@ start; edit them there and restart. Environment variables override the file:
 | `HANA_LLM_MODEL` | `Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M` | model id |
 | `HANA_LLM_CONCURRENCY` | `1` | parallel LLM requests (one GPU → 1) |
 | `HANA_LLM_TIMEOUT` | `120` | seconds per LLM call |
+| `HANA_LLM_THINKING` | `0` | `1` lets reasoning models (Gemma 4) think before answering; `0` asks them not to (faster). Cut-off replies are retried with `llm_reasoning_budget` extra tokens either way |
 | `HANA_TRANSLATE` | `1` | `0` disables LLM translation (dictionary/provider English still used) |
 | `HANA_PROVIDERS` | `fanza,javbus,theporndb,javfree` | enabled providers, priority order |
 | `HANA_TPDB_TOKEN` | – | ThePornDB API token |

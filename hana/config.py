@@ -90,6 +90,15 @@ class TranslateConfig:
     llm_timeout: float = 120.0
     llm_max_tokens: int = 1024
     llm_temperature: float = 0.1
+    # Reasoning ("thinking") models such as Gemma 4 spend tokens on a hidden
+    # reasoning pass before answering. Hana asks the chat template to switch
+    # thinking off (chat_template_kwargs.enable_thinking=false, dropped
+    # automatically if the server rejects it) and, if the model still
+    # reasons, adds this many tokens of headroom so the answer is not cut off.
+    llm_disable_thinking: bool = True
+    llm_reasoning_budget: int = 1024
+    # extra JSON merged into every /chat/completions request (advanced)
+    llm_extra_body: dict = field(default_factory=dict)
     # a single local GPU serves one request at a time well; >1 just queues
     llm_concurrency: int = 1
     target_lang: str = "en"
@@ -179,6 +188,8 @@ def _apply_env(cfg: Config) -> Config:
     t.llm_model = _env("HANA_LLM_MODEL", t.llm_model) or t.llm_model
     if _env("HANA_LLM_CONCURRENCY"):
         t.llm_concurrency = int(_env("HANA_LLM_CONCURRENCY") or 1)
+    if _env("HANA_LLM_THINKING") is not None:
+        t.llm_disable_thinking = not _env_bool("HANA_LLM_THINKING", False)
     if _env("HANA_LLM_TIMEOUT"):
         t.llm_timeout = float(_env("HANA_LLM_TIMEOUT") or t.llm_timeout)
 

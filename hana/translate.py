@@ -60,6 +60,8 @@ DEFAULT_GENRE_DICT: dict[str, str] = {
 }
 
 _THINK = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)
+# a reasoning block that was cut off before its closing tag
+_THINK_OPEN = re.compile(r"<(think|thinking|reasoning)>.*\Z", re.S | re.I)
 _LEADS = re.compile(r"^\s*(?:english(?: translation)?|translation|title|name|answer)\s*[:：]\s*", re.I)
 _MASK_NOTE = ("Japanese adult titles often mask words with ○ ● ◯ ※ or ＊ (e.g. 中●し = 中出し); "
               "infer the intended word. ")
@@ -67,6 +69,7 @@ _MASK_NOTE = ("Japanese adult titles often mask words with ○ ● ◯ ※ or �
 
 def _clean_output(s: str) -> str:
     s = _THINK.sub("", s or "")
+    s = _THINK_OPEN.sub("", s)
     s = re.sub(r"^```(?:\w+)?\s*|\s*```$", "", s.strip())
     s = _LEADS.sub("", s.strip())
     s = s.strip().strip('"“”「」『』').strip()
@@ -126,6 +129,9 @@ class Translator:
         self._model: Optional[str] = None
         self._client: Optional[httpx.AsyncClient] = None
         self.stats = {"llm_calls": 0, "llm_failures": 0, "cache_hits": 0, "dict_hits": 0}
+        self._thinking_kwargs_ok = True
+        self._reasoning_seen = False
+        self.last_reply: dict = {}
 
     # ---- setup ----------------------------------------------------------
 
@@ -197,8 +203,12 @@ class Translator:
             out["available_models"] = await self.list_models()
             out["model"] = await self.resolve_model()
             out["reachable"] = True
-            sample = await self._chat(PROMPTS["title"], "巨乳の女教師", max_tokens=48)
+            sample = await self._chat(PROMPTS["title"], "巨乳の女教師", max_tokens=64)
             out["sample"] = {"巨乳の女教師": sample}
+            out["last_reply"] = self.last_reply
+            out["thinking"] = {"disable_requested": self.cfg.llm_disable_thinking,
+                               "template_switch_accepted": self._thinking_kwargs_ok,
+                               "model_reasons": self._reasoning_seen}
         except Exception as exc:
             out["reachable"] = False
             out["error"] = str(exc)
@@ -210,27 +220,58 @@ class Translator:
     async def _chat(self, instructions: str, text: str, *, max_tokens: Optional[int] = None,
                     json_mode: bool = False) -> Optional[str]:
         model = await self.resolve_model()
+        budget = max_tokens or self.cfg.llm_max_tokens
+        if self._reasoning_seen:
+            budget += self.cfg.llm_reasoning_budget
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": f"{instructions}\n\n{text}"}],
             "temperature": self.cfg.llm_temperature,
-            "max_tokens": max_tokens or self.cfg.llm_max_tokens,
+            "max_tokens": budget,
             "stream": False,
         }
+        if self.cfg.llm_disable_thinking and self._thinking_kwargs_ok:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload.update(self.cfg.llm_extra_body or {})
+        escalated = False
+        transient_retry = False
         async with self._sem:
-            for attempt in (1, 2):
+            for _ in range(5):
                 try:
                     self.stats["llm_calls"] += 1
                     r = await self._http().post("/chat/completions", json=payload)
-                    if r.status_code >= 500 and attempt == 1:
+                    if r.status_code in (400, 422) and "chat_template_kwargs" in payload:
+                        # server does not accept the template switch: drop it for good
+                        log.info("LocalAI rejected chat_template_kwargs; continuing without it")
+                        self._thinking_kwargs_ok = False
+                        payload.pop("chat_template_kwargs", None)
+                        continue
+                    if r.status_code >= 500 and not transient_retry:
+                        transient_retry = True
                         await asyncio.sleep(2)
                         continue
                     r.raise_for_status()
-                    data = r.json()
-                    content = data["choices"][0]["message"].get("content") or ""
-                    return content if json_mode else _clean_output(content)
+                    choice = r.json()["choices"][0]
+                    msg = choice.get("message") or {}
+                    content = msg.get("content") or ""
+                    reasoning = msg.get("reasoning") or msg.get("reasoning_content") or ""
+                    finish = choice.get("finish_reason")
+                    if reasoning or "<think" in content.lower():
+                        self._reasoning_seen = True
+                    self.last_reply = {"finish_reason": finish, "max_tokens": payload["max_tokens"],
+                                       "content_chars": len(content), "reasoning_chars": len(reasoning)}
+                    cleaned = _clean_output(content)
+                    if not cleaned and finish == "length" and not escalated:
+                        # cut off while still reasoning: retry with headroom
+                        escalated = True
+                        payload["max_tokens"] = payload["max_tokens"] + self.cfg.llm_reasoning_budget
+                        continue
+                    if not cleaned:
+                        return None
+                    return content if json_mode else cleaned
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    if attempt == 1:
+                    if not transient_retry:
+                        transient_retry = True
                         await asyncio.sleep(2)
                         continue
                     self.stats["llm_failures"] += 1
