@@ -69,8 +69,12 @@ jobs:
         run: |
           v=${{ steps.v.outputs.version }}
           git log -1 --format='%s%n%n%b' > notes.txt
-          gh release create "plugin-v${v}" "${{ steps.pkg.outputs.zip }}" \
-            --title "Hana plugin ${v}" --notes-file notes.txt --target "${GITHUB_SHA}"
+          if gh release view "plugin-v${v}" >/dev/null 2>&1; then
+            gh release upload "plugin-v${v}" "${{ steps.pkg.outputs.zip }}" --clobber
+          else
+            gh release create "plugin-v${v}" "${{ steps.pkg.outputs.zip }}" \
+              --title "Hana plugin ${v}" --notes-file notes.txt --target "${GITHUB_SHA}"
+          fi
 
       - name: Update repository manifest
         if: github.event_name != 'pull_request'
@@ -82,10 +86,13 @@ jobs:
           changelog="$(git log -1 --format=%s)"
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git clone --branch manifest --depth 1 \
-            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" mf \
-            || { git init -b manifest mf && git -C mf remote add origin \
-                 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"; }
+          # worktree of this checkout: inherits the repo's object format (SHA-256)
+          if git ls-remote --exit-code --heads origin manifest >/dev/null; then
+            git fetch --depth 1 origin manifest:refs/remotes/origin/manifest
+            git worktree add -B manifest mf origin/manifest
+          else
+            git worktree add --orphan -b manifest mf
+          fi
           cd mf
           python3 "$script" manifest.json --version "$v" --url "$url" --zip "$zip" \
             --target-abi "$TARGET_ABI" --changelog "$changelog"
