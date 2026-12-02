@@ -1,0 +1,21 @@
+[
+  {
+    "guid": "3c1b7a2e-9d4f-4c6a-8b3e-1f5d2a9c7e01",
+    "versions": [
+      {
+        "version": "0.2.2.0",
+        "changelog": "Plugin release: create manifest branch from the checkout (SHA-256 repo)",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/AnotherAsian123/Hana/releases/download/plugin-v0.2.2.0/hana_0.2.2.0.zip",
+        "checksum": "b50a99a52cf2509aade78e5b1f95f17e",
+        "timestamp": "2026-12-02T14:43:03Z"
+      }
+    ],
+    "name": "Hana",
+    "description": "JAV metadata from Hana: English titles, plots, genres, cast (stage names grouped), studio, posters and actress photos.",
+    "overview": "Metadata and artwork for JAV releases via the Hana service",
+    "owner": "AnotherAsian123",
+    "category": "Metadata",
+    "imageUrl": "https://raw.githubusercontent.com/AnotherAsian123/Hana/main/gold_star.png"
+  }
+]
