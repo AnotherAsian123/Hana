@@ -106,6 +106,22 @@ def name_key(name: str) -> Optional[str]:
     return ("en:" + " ".join(sorted(toks))) if toks else None
 
 
+def plausible_romanization(en: Optional[str], *checks: Optional[str]) -> bool:
+    """Is a provider-supplied English name believable for this person?
+
+    Rejects obviously garbled names: 3+ words that match none of the
+    ``checks`` (our own romanization, ThePornDB's name). e.g. JavBus' English
+    page renders 本庄鈴 (formerly 中谷凛) as "Honjo Nakatani Rin".
+    """
+    if not en or has_cjk(en):
+        return False
+    k = name_key(en)
+    if k and any(k == name_key(c or "") for c in checks if c):
+        return True
+    words = [w for w in re.split(r"[\s\-_.]+", en.strip()) if w]
+    return len(words) <= 2
+
+
 def _new_id(seed: str) -> str:
     return "p" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
 
@@ -249,6 +265,8 @@ class PeopleService:
             if n:
                 (ja if has_cjk(n) else en).append(n)
         provider_en = [] if entry.get("name_en_llm") else [entry.get("name_en")]
+        provider_en = [n for n in provider_en if plausible_romanization(
+            n, entry.get("romaji_llm"), entry.get("tpdb_name"))]
         provider_en.append(entry.get("tpdb_name"))
         for n in [*provider_en, *(entry.get("aliases_en") or []), *(entry.get("tpdb_aliases") or [])]:
             if n and not has_cjk(n):
@@ -261,6 +279,8 @@ class PeopleService:
     @staticmethod
     def _weak_key(entry: dict) -> Optional[str]:
         """LLM romanization: only used to group credits within one release."""
+        if entry.get("romaji_llm"):
+            return name_key(entry["romaji_llm"])
         return name_key(entry.get("name_en") or "") if entry.get("name_en_llm") else None
 
     def _group_entries(self, entries: list[dict]) -> list[list[dict]]:
@@ -288,7 +308,8 @@ class PeopleService:
         return [g["entries"] for g in groups]
 
     @staticmethod
-    def _add_alias(person: dict, name: str, lang: str, source: str, en: Optional[str] = None):
+    def _add_alias(person: dict, name: str, lang: str, source: str, en: Optional[str] = None,
+                   en_llm: Optional[str] = None):
         if not name:
             return
         k = name_key(name)
@@ -296,9 +317,12 @@ class PeopleService:
             if name_key(a["name"]) == k:
                 if en and not a.get("en"):
                     a["en"] = en
+                if en_llm and not a.get("en_llm"):
+                    a["en_llm"] = en_llm
                 return
         person["aliases"].append({"name": name, "lang": lang, "source": source,
-                                  **({"en": en} if en else {})})
+                                  **({"en": en} if en else {}),
+                                  **({"en_llm": en_llm} if en_llm else {})})
 
     @staticmethod
     def _add_images(person: dict, images: Iterable[dict]) -> None:
@@ -372,9 +396,13 @@ class PeopleService:
                 for e in group:
                     src = e.get("_provider") or "credit"
                     j, n = self._names_of(e)
+                    trusted_en = e.get("name_en") if (
+                        not e.get("name_en_llm") and plausible_romanization(
+                            e.get("name_en"), e.get("romaji_llm"), e.get("tpdb_name"))) else None
                     for name in j:
                         self._add_alias(person, name, "ja", src,
-                                        en=e.get("name_en") if name == e.get("name") else None)
+                                        en=trusted_en if name == e.get("name") else None,
+                                        en_llm=e.get("romaji_llm") if name == e.get("name") else None)
                     for name in n:
                         self._add_alias(person, name, "en", src)
                     if e.get("tpdb_name"):
@@ -421,6 +449,7 @@ class PeopleService:
                         self._add_images(person, await self.gfriends.lookup(a["name"]))
             person["enriched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         await self._romanize(person)
+        self._sanitize(person)
         await self._choose_primary(person)
         self.db.save_person(person, self._keys_of(person))
         return self.db.get_person(person_id) or person
@@ -478,13 +507,34 @@ class PeopleService:
                 return
 
     async def _romanize(self, person: dict) -> None:
+        """Our own romanization of every Japanese alias (``en_llm``, cached)."""
         if self.translator is None or not self.cfg.translate.names:
             return
         for a in person.get("aliases") or []:
-            if a.get("lang") == "ja" and not a.get("en"):
+            if a.get("lang") == "ja" and not a.get("en_llm"):
                 en = await self.translator.translate(a["name"], "ja", "name")
                 if en:
-                    a["en"] = en
+                    a["en_llm"] = en
+
+    @staticmethod
+    def _sanitize(person: dict) -> None:
+        """Drop garbled provider romanizations (also heals records stored
+        before they were validated)."""
+        tpdb = person.get("tpdb_name")
+        checks = [tpdb] + [a.get("en_llm") for a in person.get("aliases") or []]
+        for a in person.get("aliases") or []:
+            if a.get("lang") == "ja" and a.get("en") and not plausible_romanization(
+                    a["en"], a.get("en_llm"), tpdb):
+                log.info("people: dropping implausible romanization %r for %s", a["en"], a["name"])
+                a.pop("en")
+        keep = []
+        for a in person.get("aliases") or []:
+            if a.get("lang") == "en" and a.get("source") not in ("theporndb", "user", "override") \
+                    and not plausible_romanization(a["name"], *checks):
+                log.info("people: dropping implausible alias %r", a["name"])
+                continue
+            keep.append(a)
+        person["aliases"] = keep
 
     async def _choose_primary(self, person: dict) -> None:
         if person.get("locked") and person.get("name_ja"):
@@ -498,7 +548,8 @@ class PeopleService:
             gf = await self.gfriends.count(a["name"]) if self.gfriends else 0
             credits = [r for r in releases if name_key(r.get("credited") or "") == k]
             latest = max((r.get("release_date") or "" for r in credits), default="")
-            tp = 5 if tpdb_key and (tpdb_key == name_key(a.get("en") or "") or tpdb_key == k) else 0
+            tp = 5 if tpdb_key and tpdb_key in {k, name_key(a.get("en") or ""),
+                                                name_key(a.get("en_llm") or "")} else 0
             return (3 * gf + len(credits) + tp, latest)
 
         if ja:
@@ -506,8 +557,13 @@ class PeopleService:
             scored.sort(key=lambda t: (t[0], -t[1]), reverse=True)
             best = scored[0][2]
             person["name_ja"] = best["name"]
-            person["name_en"] = person.get("tpdb_name") if tpdb_key and tpdb_key == name_key(
-                best.get("en") or "") else (best.get("en") or person.get("tpdb_name"))
+            # romanized name: ThePornDB's canonical spelling when it is this
+            # name, else the provider's (validated), else our own
+            best_keys = {name_key(best.get("en") or ""), name_key(best.get("en_llm") or "")} - {None}
+            if tpdb_key and tpdb_key in best_keys:
+                person["name_en"] = person["tpdb_name"]
+            else:
+                person["name_en"] = best.get("en") or best.get("en_llm") or person.get("tpdb_name")
         else:
             en = [a for a in person.get("aliases") or [] if a.get("lang") == "en"]
             person["name_ja"] = None

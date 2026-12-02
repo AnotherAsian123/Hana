@@ -685,6 +685,48 @@ class TestPeople(unittest.TestCase):
         self.assertTrue(any(x.startswith("gfriends/") for x in sources))
         run(s.close())
 
+    def test_start_085_garbled_javbus_english_name(self):
+        """Real START-085 data: JavBus' English page names 本庄鈴
+        "Honjo Nakatani Rin"; ThePornDB credits "Suzu Honjo"."""
+        s = self._scraper()
+        s._providers = [self._provider({"START-085": [
+            {"name": "本庄鈴", "name_en": "Honjo Nakatani Rin", "role": "actor", "_provider": "javbus"},
+            {"name": "Suzu Honjo", "name_en": "Suzu Honjo", "role": "actor",
+             "tpdb_name": "Suzu Honjo", "_provider": "theporndb"}]})]
+        run(s.scrape("START-085"))
+        cast = s.db.release_people("START-085")
+        self.assertEqual(len(cast), 1)
+        self.assertEqual((cast[0]["name_ja"], cast[0]["name_en"]), ("本庄鈴", "Suzu Honjo"))
+        p = s.db.get_person(cast[0]["person_id"])
+        self.assertNotIn("Honjo Nakatani Rin", json.dumps(p["aliases"], ensure_ascii=False))
+        run(s.close())
+
+    def test_bad_stored_record_heals_on_rescrape(self):
+        """A person saved by the previous version with the garbled name and a
+        separate "Suzu Honjo" record merge into one on a forced re-scrape."""
+        s = self._scraper()
+        s.db.save_person({"person_id": "pbad", "name_ja": "本庄鈴", "name_en": "Honjo Nakatani Rin",
+                          "aliases": [{"name": "本庄鈴", "lang": "ja", "source": "javbus",
+                                       "en": "Honjo Nakatani Rin"},
+                                      {"name": "Honjo Nakatani Rin", "lang": "en", "source": "javbus"}],
+                          "enriched_at": "2026-12-03 01:47:28"},
+                         ["ja:本庄鈴", "en:honjo nakatani rin"])
+        s.db.save_person({"person_id": "ptpdb", "name_en": "Suzu Honjo",
+                          "aliases": [{"name": "Suzu Honjo", "lang": "en", "source": "theporndb"}]},
+                         ["en:honjo suzu"])
+        s._providers = [self._provider({"START-085": [
+            {"name": "本庄鈴", "name_en": "Honjo Nakatani Rin", "role": "actor", "_provider": "javbus"},
+            {"name": "Suzu Honjo", "name_en": "Suzu Honjo", "role": "actor",
+             "tpdb_name": "Suzu Honjo", "_provider": "theporndb"}]})]
+        run(s.scrape("START-085", force=True))
+        cast = s.db.release_people("START-085")
+        self.assertEqual(len(cast), 1)
+        self.assertEqual(cast[0]["name_en"], "Suzu Honjo")
+        p = s.db.get_person(cast[0]["person_id"])
+        self.assertEqual({a["name"] for a in p["aliases"]}, {"本庄鈴", "Suzu Honjo"})
+        self.assertEqual(len([x for x in ("pbad", "ptpdb") if s.db.get_person(x)]), 1)
+        run(s.close())
+
     def test_old_name_release_joins_and_shows_main_name(self):
         s = self._scraper()
         s._providers = [self._provider({

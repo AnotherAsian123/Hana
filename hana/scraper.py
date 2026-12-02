@@ -193,12 +193,18 @@ class Scraper:
         # people
         if tcfg.names:
             for p in merged.people:
-                if p.get("name_en") and not has_cjk(p["name_en"]):
-                    continue
                 if not has_cjk(p.get("name")):
-                    p["name_en"] = p.get("name")
+                    if not p.get("name_en"):
+                        p["name_en"] = p.get("name")
                     continue
+                # always romanize the Japanese name ourselves: it is the
+                # cross-check for provider English names (JavBus /en/ gave
+                # 本庄鈴 as "Honjo Nakatani Rin") and groups credits in a release
                 en = await tr.translate(p["name"], "ja", "name", hint=p.get("reading"))
+                if en:
+                    p["romaji_llm"] = en
+                if p.get("name_en") and not has_cjk(p["name_en"]) and not p.get("name_en_llm"):
+                    continue
                 if en:
                     p["name_en"] = en
                     p["name_en_llm"] = True
