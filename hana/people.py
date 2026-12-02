@@ -305,7 +305,53 @@ class PeopleService:
                 first["keys"] |= g["keys"]
                 first["entries"] += g["entries"]
                 groups.remove(g)
+        self._pair_latin_credits(groups)
         return [g["entries"] for g in groups]
+
+    @staticmethod
+    def _tokens(names: Iterable[Optional[str]]) -> set[str]:
+        out = set()
+        for n in names:
+            if n and not has_cjk(n):
+                for t in re.split(r"[\s\-_.]+", _strip_accents(n)):
+                    t = _romaji_token(t)
+                    if len(t) >= 3:
+                        out.add(t)
+        return out
+
+    def _pair_latin_credits(self, groups: list[dict]) -> None:
+        """Link English-only credits (ThePornDB) to Japanese credits of the
+        same release when the romanizations differ — e.g. 鈴 read "Rin" by
+        the LLM but "Suzu" by ThePornDB (本庄鈴 = "Suzu Honjo").
+
+        Within one role: a latin credit joins the single Japanese credit that
+        shares a name token (usually the family name); failing that, if each
+        side has exactly one credit, they are the same person.
+        """
+        def is_ja(g):
+            return any(has_cjk(e.get("name")) for e in g["entries"])
+
+        for role in {g["role"] for g in groups}:
+            ja = [g for g in groups if g["role"] == role and is_ja(g)]
+            latin = [g for g in groups if g["role"] == role and not is_ja(g)]
+            if not ja or not latin:
+                continue
+            single = len(ja) == 1 and len(latin) == 1
+            for lg in latin:
+                lt = self._tokens(n for e in lg["entries"] for n in
+                                  [e.get("name"), e.get("name_en"), e.get("tpdb_name"),
+                                   *(e.get("tpdb_aliases") or [])])
+                cands = [jg for jg in ja if lt & self._tokens(
+                    n for e in jg["entries"] for n in
+                    [e.get("romaji_llm"), e.get("name_en"), *(e.get("aliases_en") or [])])]
+                target = cands[0] if len(cands) == 1 else (ja[0] if single and not cands else None)
+                if target is None:
+                    continue
+                for e in lg["entries"]:
+                    e["_paired"] = True
+                target["keys"] |= lg["keys"]
+                target["entries"] += lg["entries"]
+                groups.remove(lg)
 
     @staticmethod
     def _add_alias(person: dict, name: str, lang: str, source: str, en: Optional[str] = None,
@@ -393,12 +439,23 @@ class PeopleService:
                 if ov:
                     keys |= ov["keys"]
                 person = self._find_or_create(keys, sorted(keys)[0])
+                paired_en = next((x.get("tpdb_name") or x.get("name_en") for x in group
+                                  if x.get("_paired") and not has_cjk(x.get("name"))
+                                  and not x.get("name_en_llm")), None)
                 for e in group:
                     src = e.get("_provider") or "credit"
                     j, n = self._names_of(e)
                     trusted_en = e.get("name_en") if (
                         not e.get("name_en_llm") and plausible_romanization(
                             e.get("name_en"), e.get("romaji_llm"), e.get("tpdb_name"))) else None
+                    if paired_en and not trusted_en:
+                        trusted_en = paired_en
+                    if paired_en and e.get("name") and has_cjk(e["name"]):
+                        # human-curated spelling beats any earlier guess
+                        k = name_key(e["name"])
+                        for a in person.get("aliases") or []:
+                            if name_key(a["name"]) == k:
+                                a["en"] = paired_en
                     for name in j:
                         self._add_alias(person, name, "ja", src,
                                         en=trusted_en if name == e.get("name") else None,

@@ -727,6 +727,62 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(len([x for x in ("pbad", "ptpdb") if s.db.get_person(x)]), 1)
         run(s.close())
 
+    def test_start_085_kanji_reading_mismatch(self):
+        """鈴 reads "Rin" or "Suzu": the LLM said "Rin Honjo", ThePornDB says
+        "Suzu Honjo" (what Jellyfin showed as two cast members)."""
+        s = self._scraper(answers={"本庄鈴": "Rin Honjo", "新作": "New Work"})
+        s._providers = [self._provider({"START-085": [
+            {"name": "本庄鈴", "name_en": "Honjo Nakatani Rin", "role": "actor", "_provider": "javbus"},
+            {"name": "Suzu Honjo", "name_en": "Suzu Honjo", "role": "actor",
+             "tpdb_name": "Suzu Honjo", "_provider": "theporndb"}]})]
+        run(s.scrape("START-085"))
+        cast = s.db.release_people("START-085")
+        self.assertEqual([(c["name_ja"], c["name_en"]) for c in cast], [("本庄鈴", "Suzu Honjo")])
+        run(s.close())
+
+    def test_pairing_heals_two_stored_records(self):
+        """State left by the previous build: 本庄鈴 saved as "Rin Honjo" and a
+        separate ThePornDB "Suzu Honjo" person -> one person after re-scrape."""
+        s = self._scraper(answers={"本庄鈴": "Rin Honjo", "新作": "New Work"})
+        s.db.save_person({"person_id": "pjav", "name_ja": "本庄鈴", "name_en": "Rin Honjo",
+                          "aliases": [{"name": "本庄鈴", "lang": "ja", "source": "javbus",
+                                       "en_llm": "Rin Honjo"}],
+                          "enriched_at": "2026-12-03 02:10:00"}, ["ja:本庄鈴"])
+        s.db.save_person({"person_id": "ptpdb", "name_en": "Suzu Honjo",
+                          "aliases": [{"name": "Suzu Honjo", "lang": "en", "source": "theporndb"}]},
+                         ["en:honjo suzu"])
+        s._providers = [self._provider({"START-085": [
+            {"name": "本庄鈴", "name_en": "Honjo Nakatani Rin", "role": "actor", "_provider": "javbus"},
+            {"name": "Suzu Honjo", "name_en": "Suzu Honjo", "role": "actor",
+             "tpdb_name": "Suzu Honjo", "_provider": "theporndb"}]})]
+        run(s.scrape("START-085", force=True))
+        cast = s.db.release_people("START-085")
+        self.assertEqual(len(cast), 1)
+        self.assertEqual(cast[0]["name_en"], "Suzu Honjo")
+        self.assertEqual(len([x for x in ("pjav", "ptpdb") if s.db.get_person(x)]), 1)
+        run(s.close())
+
+    def test_pairing_by_surname_with_two_actresses(self):
+        s = self._scraper(answers={"本庄鈴": "Rin Honjo", "三上悠亜": "Yua Mikami", "新作": "New Work"})
+        s._providers = [self._provider({"ABC-123": [
+            {"name": "本庄鈴", "role": "actor"}, {"name": "三上悠亜", "role": "actor"},
+            {"name": "Yua Mikami", "name_en": "Yua Mikami", "tpdb_name": "Yua Mikami", "role": "actor"},
+            {"name": "Suzu Honjo", "name_en": "Suzu Honjo", "tpdb_name": "Suzu Honjo", "role": "actor"}]})]
+        run(s.scrape("ABC-123"))
+        cast = {c["name_ja"]: c["name_en"] for c in s.db.release_people("ABC-123")}
+        self.assertEqual(cast, {"本庄鈴": "Suzu Honjo", "三上悠亜": "Yua Mikami"})
+        run(s.close())
+
+    def test_no_pairing_when_ambiguous(self):
+        """Two Japanese credits, one unrelated English credit: don't guess."""
+        s = self._scraper(answers={"本庄鈴": "Rin Honjo", "三上悠亜": "Yua Mikami", "新作": "New Work"})
+        s._providers = [self._provider({"ABC-124": [
+            {"name": "本庄鈴", "role": "actor"}, {"name": "三上悠亜", "role": "actor"},
+            {"name": "Ken Tanaka", "name_en": "Ken Tanaka", "tpdb_name": "Ken Tanaka", "role": "actor"}]})]
+        run(s.scrape("ABC-124"))
+        self.assertEqual(len(s.db.release_people("ABC-124")), 3)
+        run(s.close())
+
     def test_old_name_release_joins_and_shows_main_name(self):
         s = self._scraper()
         s._providers = [self._provider({
