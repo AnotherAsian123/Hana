@@ -1,6 +1,7 @@
 # Hana — JAV metadata service for Jellyfin
 # python:3.12-slim + httpx + Pillow + Playwright Chromium (anti-bot tier)
-FROM python:3.12-slim
+# bookworm pinned: Debian 12 is a Playwright-supported distro for --with-deps
+FROM python:3.12-slim-bookworm
 
 LABEL org.opencontainers.image.source="https://github.com/AnotherAsian123/Hana" \
       org.opencontainers.image.description="JAV metadata scraper with LocalAI translation and a REST API for Jellyfin (Unraid-ready)" \
@@ -13,10 +14,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
 
 WORKDIR /app
 COPY requirements.txt .
+# libatomic1: required by Playwright's bundled Node driver (missing from slim).
 # Playwright pulls the exact Chromium runtime libraries it needs (--with-deps);
 # Noto CJK keeps Japanese text renderable in the browser tier.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu tzdata fonts-noto-cjk \
+    && apt-get install -y --no-install-recommends gosu tzdata fonts-noto-cjk libatomic1 \
     && pip install --no-cache-dir -r requirements.txt \
     && playwright install --with-deps chromium \
     && chmod -R a+rX /opt/ms-playwright \
