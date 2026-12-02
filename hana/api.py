@@ -33,8 +33,8 @@ from .providers import available_providers, get_provider_class
 from .scraper import Scraper
 from .versions import extract
 
-log = logging.getLogger("javscraper.api")
-logging.basicConfig(level=os.environ.get("JAVSCRAPER_LOG_LEVEL", "INFO").upper(),
+log = logging.getLogger("hana.api")
+logging.basicConfig(level=os.environ.get("HANA_LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 _state: dict = {"jobs": {}}
@@ -276,5 +276,5 @@ async def image(filename: str) -> FileResponse:
 
 def create_app(config_path: Optional[str] = None) -> FastAPI:
     if config_path:
-        os.environ["JAVSCRAPER_CONFIG"] = config_path
+        os.environ["HANA_CONFIG"] = config_path
     return app

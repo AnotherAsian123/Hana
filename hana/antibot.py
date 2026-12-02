@@ -1,6 +1,6 @@
 """Anti-bot fallback ladder.
 
-Each fetch returns a :class:`~javscraper.models.Verdict`. The fetcher
+Each fetch returns a :class:`~hana.models.Verdict`. The fetcher
 escalates tiers only when it needs to:
 
   1. HTTP + cookies + UA + referer          (cheap; covers JavBus, FANZA)
@@ -22,7 +22,7 @@ from .config import BrowserConfig, NetConfig
 from .httpclient import HttpClient
 from .models import ProviderResult, Verdict
 
-log = logging.getLogger("javscraper.antibot")
+log = logging.getLogger("hana.antibot")
 
 TIER_NAMES = {1: "http", 2: "backoff", 3: "browser"}
 

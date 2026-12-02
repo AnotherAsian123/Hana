@@ -1,12 +1,12 @@
 """Command line interface.
 
-    python -m javscraper scrape SSNI-672 "SSNI-672-4K.mp4" [--force]
-    python -m javscraper batch ids.txt [--concurrency 2]
-    python -m javscraper scan /media/jav            # every id under a folder
-    python -m javscraper retranslate [ID ...]       # default: all pending
-    python -m javscraper translate-test             # check LocalAI + model
-    python -m javscraper parse "hhd800.com@SSNI-672-U.mp4"
-    python -m javscraper serve [--port 8090]
+    python -m hana scrape SSNI-672 "SSNI-672-4K.mp4" [--force]
+    python -m hana batch ids.txt [--concurrency 2]
+    python -m hana scan /media/jav            # every id under a folder
+    python -m hana retranslate [ID ...]       # default: all pending
+    python -m hana translate-test             # check LocalAI + model
+    python -m hana parse "hhd800.com@SSNI-672-U.mp4"
+    python -m hana serve [--port 8090]
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ async def _with_scraper(fn):
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    p = argparse.ArgumentParser(prog="javscraper", description=__doc__,
+    p = argparse.ArgumentParser(prog="hana", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd")
     a = sub.add_parser("scrape"); a.add_argument("ids", nargs="+"); a.add_argument("--force", action="store_true")
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         import uvicorn
         cfg = load()
-        uvicorn.run("javscraper.api:app", host=args.host or cfg.api.host, port=args.port or cfg.api.port)
+        uvicorn.run("hana.api:app", host=args.host or cfg.api.host, port=args.port or cfg.api.port)
         return 0
     if args.cmd == "scrape":
         _dump(asyncio.run(_with_scraper(lambda s: s.scrape_many(args.ids, 2, force=args.force))))

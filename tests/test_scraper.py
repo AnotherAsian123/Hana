@@ -20,14 +20,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import httpx  # noqa: E402
 
-from javscraper.antibot import classify  # noqa: E402
-from javscraper.config import Config, load  # noqa: E402
-from javscraper.db import Database  # noqa: E402
-from javscraper.merge import merge_results  # noqa: E402
-from javscraper.models import (CanonicalId, ProviderResult, RawRecord,  # noqa: E402
+from hana.antibot import classify  # noqa: E402
+from hana.config import Config, load  # noqa: E402
+from hana.db import Database  # noqa: E402
+from hana.merge import merge_results  # noqa: E402
+from hana.models import (CanonicalId, ProviderResult, RawRecord,  # noqa: E402
                                Verdict, has_cjk, text_hash)
-from javscraper.providers.base import iso_date, minutes, strip_id_prefix  # noqa: E402
-from javscraper.versions import extract, find_in_text, matches, normalize  # noqa: E402
+from hana.providers.base import iso_date, minutes, strip_id_prefix  # noqa: E402
+from hana.versions import extract, find_in_text, matches, normalize  # noqa: E402
 
 
 def run(coro):
@@ -195,7 +195,7 @@ JAVBUS_EN = JAVBUS_JA.replace("新人テスト作品", "Rookie Test Title").repl
 
 class TestJavBus(unittest.TestCase):
     def setUp(self):
-        from javscraper.providers.javbus import JavBusProvider
+        from hana.providers.javbus import JavBusProvider
         self.p = JavBusProvider(fetcher=mock.Mock())
 
     def test_parse(self):
@@ -217,7 +217,7 @@ class TestJavBus(unittest.TestCase):
         self.assertIsNone(self.p.parse(normalize("ABP-123"), JAVBUS_JA.encode(), "u"))
 
     def test_english_join_by_slug(self):
-        from javscraper.providers import javbus
+        from hana.providers import javbus
 
         async def fake_super_fetch(self_, cid):
             return self.p.parse(cid, JAVBUS_JA.encode(), "https://www.javbus.com/ja/SSNI-672")
@@ -258,7 +258,7 @@ FANZA_HTML = """<html><head><meta property="og:description" content="大人気�
 
 class TestFanza(unittest.TestCase):
     def test_cid(self):
-        from javscraper.providers.fanza import cid_matches, guess_cid, jacket_urls
+        from hana.providers.fanza import cid_matches, guess_cid, jacket_urls
         cid = normalize("SSNI-672")
         self.assertEqual(guess_cid(cid), "ssni00672")
         self.assertTrue(cid_matches("ssni00672", cid))
@@ -270,7 +270,7 @@ class TestFanza(unittest.TestCase):
         self.assertTrue(jacket_urls("ssni00672")[0]["url"].endswith("ssni00672pl.jpg"))
 
     def test_parse_html(self):
-        from javscraper.providers.fanza import FanzaProvider
+        from hana.providers.fanza import FanzaProvider
         p = FanzaProvider(fetcher=mock.Mock())
         r = p.parse(normalize("SSNI-672"), FANZA_HTML.encode(), "https://www.dmm.co.jp/x")
         rec = r.record
@@ -282,7 +282,7 @@ class TestFanza(unittest.TestCase):
         self.assertEqual(rec.images[0]["kind"], "cover")
 
     def test_api_record(self):
-        from javscraper.providers.fanza import FanzaProvider
+        from hana.providers.fanza import FanzaProvider
         p = FanzaProvider(fetcher=mock.Mock())
         item = {"content_id": "ssni00672", "title": "新人NO.1", "date": "2020-01-18 10:00:00",
                 "volume": "120", "imageURL": {"large": "https://pics.dmm.co.jp/x/ssni00672pl.jpg"},
@@ -296,7 +296,7 @@ class TestFanza(unittest.TestCase):
 
 class TestThePornDB(unittest.TestCase):
     def test_record_and_match(self):
-        from javscraper.providers.theporndb import ThePornDBProvider
+        from hana.providers.theporndb import ThePornDBProvider
         node = {"title": "SSNI-672 Rookie Debut", "date": "2020-01-18", "duration": 7200,
                 "tags": [{"name": "Big Tits"}], "site": {"name": "S1"},
                 "performers": [{"name": "Yua", "parent": {"name": "Yua Mikami"}}],
@@ -311,14 +311,14 @@ class TestThePornDB(unittest.TestCase):
         self.assertEqual({i["kind"] for i in rec.images}, {"poster", "cover"})
 
     def test_no_token_skips(self):
-        from javscraper.providers.theporndb import ThePornDBProvider
+        from hana.providers.theporndb import ThePornDBProvider
         r = run(ThePornDBProvider(fetcher=mock.Mock()).fetch(normalize("SSNI-672")))
         self.assertIs(r.verdict, Verdict.NOT_FOUND)
 
 
 class TestJavFree(unittest.TestCase):
     def test_parse(self):
-        from javscraper.providers.javfree import JavFreeProvider
+        from hana.providers.javfree import JavFreeProvider
         html = """<html><body><article><h1 class="entry-title">FC2-PPV-1234567 素人ちゃん</h1>
         <div class="entry-content"><img src="https://img.example/cover.jpg"></div>
         <a rel="tag" href="/t/1">巨乳</a><a rel="tag" href="/t/2">FC2</a></article>
@@ -386,7 +386,7 @@ def mock_localai(answers: dict | None = None, models=("Gemma4-12B-QAT-Uncensored
 
 
 def make_translator(cfg, db, transport):
-    from javscraper.translate import Translator
+    from hana.translate import Translator
     t = Translator(cfg.translate, db, root_cfg=cfg)
     t._client = httpx.AsyncClient(base_url=cfg.translate.llm_base_url, transport=transport)
     return t
@@ -428,7 +428,7 @@ class TestTranslator(unittest.TestCase):
         self.assertGreaterEqual(t.stats["llm_failures"], 1)
 
     def test_pick_model(self):
-        from javscraper.translate import pick_model
+        from hana.translate import pick_model
         want = "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M"
         self.assertEqual(pick_model(want, [want, "other"]), want)
         self.assertEqual(pick_model(want, ["gemma4-12b-qat-uncensored-hauhaucs-balanced-q4_k_m.gguf", "x"]),
@@ -436,7 +436,7 @@ class TestTranslator(unittest.TestCase):
         self.assertEqual(pick_model(want, ["llama-3", "gemma4-12b-balanced"]), "gemma4-12b-balanced")
 
     def test_clean_output(self):
-        from javscraper.translate import _clean_output, _extract_json
+        from hana.translate import _clean_output, _extract_json
         self.assertEqual(_clean_output("<think>x</think>Translation: \"Hello\""), "Hello")
         self.assertEqual(_extract_json("```json\n{\"a\": \"b\"}\n```"), {"a": "b"})
 
@@ -469,7 +469,7 @@ class TestImages(unittest.TestCase):
         self.db = Database(self.cfg.storage)
 
     def _store(self, files, images):
-        from javscraper.images import ImageStore
+        from hana.images import ImageStore
         fetcher = mock.Mock()
         fetcher.http = FakeHttp(files)
         store = ImageStore(fetcher, self.db, self.cfg.images)
@@ -507,7 +507,7 @@ class TestImages(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class TestEndToEnd(unittest.TestCase):
     def test_scrape_suffixed_filename(self):
-        from javscraper.scraper import Scraper
+        from hana.scraper import Scraper
         cfg = tmp_config()
         cfg.providers.enabled = []
         s = Scraper(cfg)
@@ -546,7 +546,7 @@ class TestEndToEnd(unittest.TestCase):
         run(s.close())
 
     def test_llm_down_marks_pending_then_backfills(self):
-        from javscraper.scraper import Scraper
+        from hana.scraper import Scraper
         cfg = tmp_config()
         cfg.providers.enabled = []
         s = Scraper(cfg)
@@ -585,10 +585,10 @@ class TestConfig(unittest.TestCase):
         self.assertIn("Gemma4", c.translate.llm_model)
 
     def test_env_overrides(self):
-        env = {"JAVSCRAPER_PROXY": "http://gluetun:8888", "JAVSCRAPER_LLM_URL": "http://10.0.0.5:8080/v1/",
-               "JAVSCRAPER_LLM_MODEL": "m", "JAVSCRAPER_TRANSLATE": "0",
-               "JAVSCRAPER_PROVIDERS": "javbus, fanza", "TPDB_TOKEN": "tok",
-               "JAVSCRAPER_CONFIG": "/nonexistent.yaml"}
+        env = {"HANA_PROXY": "http://gluetun:8888", "HANA_LLM_URL": "http://10.0.0.5:8080/v1/",
+               "HANA_LLM_MODEL": "m", "HANA_TRANSLATE": "0",
+               "HANA_PROVIDERS": "javbus, fanza", "TPDB_TOKEN": "tok",
+               "HANA_CONFIG": "/nonexistent.yaml"}
         with mock.patch.dict(os.environ, env, clear=False):
             c = load()
         self.assertEqual(c.net.proxy, "http://gluetun:8888")
@@ -598,7 +598,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(c.providers.tpdb_token, "tok")
 
     def test_yaml_and_genre_dict_resolution(self):
-        from javscraper.config import resolve_path
+        from hana.config import resolve_path
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         c = load(os.path.join(root, "config.yaml"))
         self.assertEqual(c.net.proxy, "")
@@ -638,8 +638,8 @@ class TestApi(unittest.TestCase):
                             "images": {"dir": cfg.images.dir},
                             "translate": {"enabled": False, "backfill_interval": 0},
                             "providers": {"enabled": [], "use_browser": False}}, fh)
-        with mock.patch.dict(os.environ, {"JAVSCRAPER_CONFIG": cfg_path}):
-            from javscraper.api import app, _state
+        with mock.patch.dict(os.environ, {"HANA_CONFIG": cfg_path}):
+            from hana.api import app, _state
             with TestClient(app) as client:
                 self.assertEqual(client.get("/health").json()["status"], "ok")
                 r = client.get("/v1/ids", params={"raw": "hhd800.com@SSNI-672-LTX-4K.mp4"}).json()

@@ -38,7 +38,7 @@ from .config import Config, TranslateConfig, resolve_path
 from .db import Database
 from .models import has_cjk, text_hash
 
-log = logging.getLogger("javscraper.translate")
+log = logging.getLogger("hana.translate")
 
 # Small built-in seed; genre_dict.json (shipped next to config.yaml) is the
 # authoritative, user-extendable map and is merged over this.

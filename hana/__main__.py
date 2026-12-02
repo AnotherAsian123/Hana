@@ -1,4 +1,4 @@
-"""Allow ``python -m javscraper ...`` to run the CLI."""
+"""Allow ``python -m hana ...`` to run the CLI."""
 import sys
 
 from .scrape import main

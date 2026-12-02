@@ -2,8 +2,8 @@
 
 A :class:`Provider` turns a canonical ID into a :class:`ProviderResult` for
 one source. Providers are adapters: they build request URLs and parse
-responses into a :class:`~javscraper.models.RawRecord`. Anti-bot escalation
-is shared and lives in :class:`~javscraper.antibot.Fetcher`.
+responses into a :class:`~hana.models.RawRecord`. Anti-bot escalation
+is shared and lives in :class:`~hana.antibot.Fetcher`.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ..models import CanonicalId, ProviderResult, RawRecord, Verdict
 if TYPE_CHECKING:  # pragma: no cover
     from ..config import ProvidersConfig
 
-log = logging.getLogger("javscraper.provider")
+log = logging.getLogger("hana.provider")
 
 _REGISTRY: dict[str, type["Provider"]] = {}
 

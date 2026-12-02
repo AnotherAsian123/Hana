@@ -1,7 +1,7 @@
 """Configuration loading.
 
-Config is read from a YAML file (path from ``JAVSCRAPER_CONFIG``, default
-``config.yaml``) and may be overridden by individual ``JAVSCRAPER_*`` env vars
+Config is read from a YAML file (path from ``HANA_CONFIG``, default
+``config.yaml``) and may be overridden by individual ``HANA_*`` env vars
 for container use. Every key is optional.
 
 Networking note: when the container runs with ``--network container:gluetun``
@@ -22,17 +22,17 @@ except Exception:  # pragma: no cover - yaml is expected to be present
     _HAVE_YAML = False
 
 
-# Short names accepted as aliases; the full JAVSCRAPER_* names win.
+# Short names accepted as aliases; the full HANA_* names win.
 _ENV_ALIASES = {
-    "JAVSCRAPER_PROXY": ("PROXY",),
-    "JAVSCRAPER_LLM_URL": ("SCRAPER_LLM_URL", "LOCALAI_URL"),
-    "JAVSCRAPER_LLM_MODEL": ("SCRAPER_LLM_MODEL", "LOCALAI_MODEL"),
-    "JAVSCRAPER_TRANSLATE": ("SCRAPER_TRANSLATE",),
-    "JAVSCRAPER_DB": ("SCRAPER_DB",),
-    "JAVSCRAPER_IMAGE_DIR": ("SCRAPER_IMAGE_DIR",),
-    "JAVSCRAPER_API_PORT": ("SCRAPER_API_PORT",),
-    "JAVSCRAPER_IMAGES_URL_BASE": ("SCRAPER_IMAGES_URL_BASE",),
-    "JAVSCRAPER_TPDB_TOKEN": ("TPDB_TOKEN", "THEPORNDB_TOKEN"),
+    "HANA_PROXY": ("PROXY",),
+    "HANA_LLM_URL": ("SCRAPER_LLM_URL", "LOCALAI_URL"),
+    "HANA_LLM_MODEL": ("SCRAPER_LLM_MODEL", "LOCALAI_MODEL"),
+    "HANA_TRANSLATE": ("SCRAPER_TRANSLATE",),
+    "HANA_DB": ("SCRAPER_DB",),
+    "HANA_IMAGE_DIR": ("SCRAPER_IMAGE_DIR",),
+    "HANA_API_PORT": ("SCRAPER_API_PORT",),
+    "HANA_IMAGES_URL_BASE": ("SCRAPER_IMAGES_URL_BASE",),
+    "HANA_TPDB_TOKEN": ("TPDB_TOKEN", "THEPORNDB_TOKEN"),
 }
 
 
@@ -126,7 +126,7 @@ class ImagesConfig:
 
 @dataclass
 class StorageConfig:
-    sqlite_path: str = "/mnt/user/appdata/jav-scraper/javscraper.db"
+    sqlite_path: str = "/mnt/user/appdata/hana/hana.db"
     wal: bool = True
 
 
@@ -164,47 +164,47 @@ class Config:
 
 def _apply_env(cfg: Config) -> Config:
     n = cfg.net
-    proxy = _env("JAVSCRAPER_PROXY")
+    proxy = _env("HANA_PROXY")
     if proxy is not None:
         n.proxy = proxy.strip()
-    n.user_agent = _env("JAVSCRAPER_UA", n.user_agent) or n.user_agent
-    if _env("JAVSCRAPER_TIMEOUT"):
-        n.timeout = float(_env("JAVSCRAPER_TIMEOUT") or n.timeout)
+    n.user_agent = _env("HANA_UA", n.user_agent) or n.user_agent
+    if _env("HANA_TIMEOUT"):
+        n.timeout = float(_env("HANA_TIMEOUT") or n.timeout)
 
     t = cfg.translate
-    if _env("JAVSCRAPER_TRANSLATE") is not None:
-        t.enabled = _env_bool("JAVSCRAPER_TRANSLATE", t.enabled)
-    t.llm_base_url = (_env("JAVSCRAPER_LLM_URL", t.llm_base_url) or t.llm_base_url).rstrip("/")
-    t.llm_api_key = _env("JAVSCRAPER_LLM_KEY", t.llm_api_key) or t.llm_api_key
-    t.llm_model = _env("JAVSCRAPER_LLM_MODEL", t.llm_model) or t.llm_model
-    if _env("JAVSCRAPER_LLM_CONCURRENCY"):
-        t.llm_concurrency = int(_env("JAVSCRAPER_LLM_CONCURRENCY") or 1)
-    if _env("JAVSCRAPER_LLM_TIMEOUT"):
-        t.llm_timeout = float(_env("JAVSCRAPER_LLM_TIMEOUT") or t.llm_timeout)
+    if _env("HANA_TRANSLATE") is not None:
+        t.enabled = _env_bool("HANA_TRANSLATE", t.enabled)
+    t.llm_base_url = (_env("HANA_LLM_URL", t.llm_base_url) or t.llm_base_url).rstrip("/")
+    t.llm_api_key = _env("HANA_LLM_KEY", t.llm_api_key) or t.llm_api_key
+    t.llm_model = _env("HANA_LLM_MODEL", t.llm_model) or t.llm_model
+    if _env("HANA_LLM_CONCURRENCY"):
+        t.llm_concurrency = int(_env("HANA_LLM_CONCURRENCY") or 1)
+    if _env("HANA_LLM_TIMEOUT"):
+        t.llm_timeout = float(_env("HANA_LLM_TIMEOUT") or t.llm_timeout)
 
-    cfg.images.dir = _env("JAVSCRAPER_IMAGE_DIR", cfg.images.dir) or cfg.images.dir
-    cfg.storage.sqlite_path = _env("JAVSCRAPER_DB", cfg.storage.sqlite_path) or cfg.storage.sqlite_path
+    cfg.images.dir = _env("HANA_IMAGE_DIR", cfg.images.dir) or cfg.images.dir
+    cfg.storage.sqlite_path = _env("HANA_DB", cfg.storage.sqlite_path) or cfg.storage.sqlite_path
 
     p = cfg.providers
-    if _env("JAVSCRAPER_PROVIDERS"):
-        p.enabled = [x.strip() for x in (_env("JAVSCRAPER_PROVIDERS") or "").split(",") if x.strip()]
-    p.tpdb_token = _env("JAVSCRAPER_TPDB_TOKEN", p.tpdb_token) or p.tpdb_token
-    p.dmm_api_id = _env("JAVSCRAPER_DMM_API_ID", p.dmm_api_id) or p.dmm_api_id
-    p.dmm_affiliate_id = _env("JAVSCRAPER_DMM_AFFILIATE_ID", p.dmm_affiliate_id) or p.dmm_affiliate_id
-    if _env("JAVSCRAPER_USE_BROWSER") is not None:
-        p.use_browser = _env_bool("JAVSCRAPER_USE_BROWSER", p.use_browser)
+    if _env("HANA_PROVIDERS"):
+        p.enabled = [x.strip() for x in (_env("HANA_PROVIDERS") or "").split(",") if x.strip()]
+    p.tpdb_token = _env("HANA_TPDB_TOKEN", p.tpdb_token) or p.tpdb_token
+    p.dmm_api_id = _env("HANA_DMM_API_ID", p.dmm_api_id) or p.dmm_api_id
+    p.dmm_affiliate_id = _env("HANA_DMM_AFFILIATE_ID", p.dmm_affiliate_id) or p.dmm_affiliate_id
+    if _env("HANA_USE_BROWSER") is not None:
+        p.use_browser = _env_bool("HANA_USE_BROWSER", p.use_browser)
 
     a = cfg.api
-    a.host = _env("JAVSCRAPER_API_HOST", a.host) or a.host
-    if _env("JAVSCRAPER_API_PORT"):
-        a.port = int(_env("JAVSCRAPER_API_PORT") or a.port)
-    a.images_url_base = (_env("JAVSCRAPER_IMAGES_URL_BASE", a.images_url_base) or "").rstrip("/")
+    a.host = _env("HANA_API_HOST", a.host) or a.host
+    if _env("HANA_API_PORT"):
+        a.port = int(_env("HANA_API_PORT") or a.port)
+    a.images_url_base = (_env("HANA_IMAGES_URL_BASE", a.images_url_base) or "").rstrip("/")
     return cfg
 
 
 def load(path: Optional[str] = None) -> Config:
     """Load configuration from a YAML file plus env overrides."""
-    path = path or _env("JAVSCRAPER_CONFIG", "config.yaml")
+    path = path or _env("HANA_CONFIG", "config.yaml")
     cfg = Config()
     data: dict[str, Any] = {}
     if path and os.path.exists(path) and _HAVE_YAML:

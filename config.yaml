@@ -1,5 +1,5 @@
 # Hana configuration. Every key is optional; these are the defaults.
-# Any value can be overridden with the matching JAVSCRAPER_* env var
+# Any value can be overridden with the matching HANA_* env var
 # (see README -> Configuration).
 
 net:
@@ -49,7 +49,7 @@ images:
   jpeg_quality: 95
 
 storage:
-  sqlite_path: /mnt/user/appdata/jav-scraper/javscraper.db
+  sqlite_path: /mnt/user/appdata/hana/hana.db
   wal: true
 
 providers:

@@ -24,10 +24,10 @@ services:
       - PUID=99
       - PGID=100
       - TZ=Australia/Sydney
-      - JAVSCRAPER_LLM_URL=http://192.168.1.10:8080/v1
-      - JAVSCRAPER_LLM_MODEL=Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M
-      - JAVSCRAPER_TPDB_TOKEN=
+      - HANA_LLM_URL=http://192.168.1.10:8080/v1
+      - HANA_LLM_MODEL=Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M
+      - HANA_TPDB_TOKEN=
     volumes:
       - /mnt/user/JAV/posters:/mnt/user/JAV/posters
-      - /mnt/user/appdata/jav-scraper:/mnt/user/appdata/jav-scraper
+      - /mnt/user/appdata/hana:/mnt/user/appdata/hana
       - /mnt/user/JAV:/library:ro                # optional, for POST /v1/scan

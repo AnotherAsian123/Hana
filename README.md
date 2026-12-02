@@ -52,7 +52,7 @@ and, optionally, added to Jellyfin as a tag):
 
 Also: `FC2-PPV-1234567` (any spelling), `HEYZO-1234`, `123456-789`
 (Caribbeancom), `123456_789` (1pondo), `300MIUM-123`.
-Test any name with `GET /v1/ids?raw=...` or `python -m javscraper parse "..."`.
+Test any name with `GET /v1/ids?raw=...` or `python -m hana parse "..."`.
 
 ---
 
@@ -84,7 +84,7 @@ Make sure the model is loaded and note the name LocalAI reports:
 curl http://192.168.1.10:8080/v1/models
 ```
 
-Use that exact id for `JAVSCRAPER_LLM_MODEL` (default
+Use that exact id for `HANA_LLM_MODEL` (default
 `Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M`). If it differs
 slightly (e.g. a `.gguf` suffix) Hana picks the closest match and logs it.
 Use the **LAN IP** of the server — `host.docker.internal` and container names
@@ -163,19 +163,19 @@ start; edit them there and restart. Environment variables override the file:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `JAVSCRAPER_LLM_URL` | `http://192.168.1.10:8080/v1` | LocalAI endpoint |
-| `JAVSCRAPER_LLM_MODEL` | `Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M` | model id |
-| `JAVSCRAPER_LLM_CONCURRENCY` | `1` | parallel LLM requests (one GPU → 1) |
-| `JAVSCRAPER_LLM_TIMEOUT` | `120` | seconds per LLM call |
-| `JAVSCRAPER_TRANSLATE` | `1` | `0` disables LLM translation (dictionary/provider English still used) |
-| `JAVSCRAPER_PROVIDERS` | `fanza,javbus,theporndb,javfree` | enabled providers, priority order |
-| `JAVSCRAPER_TPDB_TOKEN` | – | ThePornDB API token |
-| `JAVSCRAPER_DMM_API_ID` / `JAVSCRAPER_DMM_AFFILIATE_ID` | – | official FANZA API |
-| `JAVSCRAPER_PROXY` | – | only for bridge-network mode (Gluetun HTTP proxy) |
-| `JAVSCRAPER_IMAGE_DIR` | `/mnt/user/JAV/posters` | artwork folder |
-| `JAVSCRAPER_DB` | `/mnt/user/appdata/jav-scraper/javscraper.db` | SQLite file |
-| `JAVSCRAPER_IMAGES_URL_BASE` | derived from request | override image URLs |
-| `JAVSCRAPER_LOG_LEVEL` | `INFO` | `DEBUG` for parser detail |
+| `HANA_LLM_URL` | `http://192.168.1.10:8080/v1` | LocalAI endpoint |
+| `HANA_LLM_MODEL` | `Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M` | model id |
+| `HANA_LLM_CONCURRENCY` | `1` | parallel LLM requests (one GPU → 1) |
+| `HANA_LLM_TIMEOUT` | `120` | seconds per LLM call |
+| `HANA_TRANSLATE` | `1` | `0` disables LLM translation (dictionary/provider English still used) |
+| `HANA_PROVIDERS` | `fanza,javbus,theporndb,javfree` | enabled providers, priority order |
+| `HANA_TPDB_TOKEN` | – | ThePornDB API token |
+| `HANA_DMM_API_ID` / `HANA_DMM_AFFILIATE_ID` | – | official FANZA API |
+| `HANA_PROXY` | – | only for bridge-network mode (Gluetun HTTP proxy) |
+| `HANA_IMAGE_DIR` | `/mnt/user/JAV/posters` | artwork folder |
+| `HANA_DB` | `/mnt/user/appdata/hana/hana.db` | SQLite file |
+| `HANA_IMAGES_URL_BASE` | derived from request | override image URLs |
+| `HANA_LOG_LEVEL` | `INFO` | `DEBUG` for parser detail |
 
 **Translation.** Genres resolve from provider English → `genre_dict.json` →
 cache → one batched LocalAI call per release. Every LLM genre translation
@@ -184,7 +184,7 @@ to pin them. Genres in `translate.genre_blocklist` (storefront noise like
 "Sample Video") are dropped. If LocalAI is down during a scrape the release
 is stored with `pending: true` and re-translated automatically every
 `backfill_interval` minutes (or `POST /v1/releases/{id}/retranslate`,
-`python -m javscraper retranslate`).
+`python -m hana retranslate`).
 
 **Artwork.** All jacket candidates are measured and the largest wins. The
 poster is the front-cover half of that jacket (≈379×538 from an 800×538
@@ -215,12 +215,12 @@ Interactive docs at `http://<ip>:8090/docs`.
 ## CLI
 
 ```bash
-python -m javscraper parse "hhd800.com@SSNI-672-U.mp4"
-python -m javscraper scrape SSNI-672 --force
-python -m javscraper scan /library --dry-run
-python -m javscraper retranslate            # all pending
-python -m javscraper translate-test         # LocalAI check
-python -m javscraper serve --port 8090
+python -m hana parse "hhd800.com@SSNI-672-U.mp4"
+python -m hana scrape SSNI-672 --force
+python -m hana scan /library --dry-run
+python -m hana retranslate            # all pending
+python -m hana translate-test         # LocalAI check
+python -m hana serve --port 8090
 ```
 
 ## Tests

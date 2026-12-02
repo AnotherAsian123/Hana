@@ -22,7 +22,7 @@ from .providers import get_provider_class
 from .translate import Translator
 from .versions import extract, suffix_label
 
-log = logging.getLogger("javscraper")
+log = logging.getLogger("hana")
 
 
 class Scraper:

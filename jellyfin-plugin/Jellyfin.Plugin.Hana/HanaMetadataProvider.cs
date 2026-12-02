@@ -15,7 +15,6 @@ public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetada
 {
     /// <summary>Provider id key stored on items.</summary>
     public const string ProviderKey = "Hana";
-    private const string LegacyProviderKey = "JavScraper";
 
     /// <inheritdoc />
     public string Name => "Hana";
@@ -32,12 +31,7 @@ public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetada
 
     internal static bool TryGetProviderId(IDictionary<string, string> providerIds, out string? id)
     {
-        if (providerIds.TryGetValue(ProviderKey, out id) && !string.IsNullOrWhiteSpace(id))
-        {
-            return true;
-        }
-
-        return providerIds.TryGetValue(LegacyProviderKey, out id) && !string.IsNullOrWhiteSpace(id);
+        return providerIds.TryGetValue(ProviderKey, out id) && !string.IsNullOrWhiteSpace(id);
     }
 
     /// <summary>

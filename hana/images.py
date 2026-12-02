@@ -31,7 +31,7 @@ from .config import ImagesConfig
 from .db import Database
 from .models import RawRecord
 
-log = logging.getLogger("javscraper.images")
+log = logging.getLogger("hana.images")
 
 try:
     from PIL import Image  # type: ignore

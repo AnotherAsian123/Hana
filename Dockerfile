@@ -9,7 +9,7 @@ LABEL org.opencontainers.image.source="https://github.com/AnotherAsian123/Hana" 
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    JAVSCRAPER_CONFIG=/app/config.yaml
+    HANA_CONFIG=/app/config.yaml
 
 WORKDIR /app
 COPY requirements.txt .
@@ -22,7 +22,7 @@ RUN apt-get update \
     && chmod -R a+rX /opt/ms-playwright \
     && rm -rf /var/lib/apt/lists/* /root/.cache
 
-COPY javscraper ./javscraper
+COPY hana ./hana
 COPY config.yaml genre_dict.json ./
 COPY entrypoint.sh /entrypoint.sh
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
@@ -32,4 +32,4 @@ HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=4)"
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["uvicorn", "javscraper.api:app", "--host", "0.0.0.0", "--port", "8090", "--proxy-headers"]
+CMD ["uvicorn", "hana.api:app", "--host", "0.0.0.0", "--port", "8090", "--proxy-headers"]
