@@ -21,6 +21,7 @@
   <Overview>JAV metadata for Jellyfin: titles, plots, genres, cast, studio, release dates and high-quality posters from FANZA, JavBus, ThePornDB and JavFree, auto-translated to English by your LocalAI model, served to the Hana Jellyfin plugin. Designed to run with Network Type "Container: GluetunVPN" (port 8090 must be published on the Gluetun container).</Overview>
   <Category>MediaServer:Other Tools:</Category>
   <WebUI>http://[IP]:8090/docs</WebUI>
+  <Icon>https://raw.githubusercontent.com/AnotherAsian123/Hana/main/gold_star.png</Icon>
   <TemplateURL>https://raw.githubusercontent.com/AnotherAsian123/Hana/main/unraid-template.xml</TemplateURL>
   <ExtraParams/>
   <PostArgs/>
