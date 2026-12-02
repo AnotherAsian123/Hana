@@ -192,6 +192,51 @@ poster is the front-cover half of that jacket (≈379×538 from an 800×538
 FANZA jacket) unless a provider has a larger native portrait. Files:
 `{ID}-poster.jpg`, `{ID}-fanart.jpg`.
 
+**Choosing artwork (Plex-style).** Every poster and backdrop option from
+every provider is kept: each jacket as a backdrop *and* as a front-cover
+poster crop, native portraits, provider thumbnails, and the JavBus / FANZA
+scene screenshots. In Jellyfin open a film → ⋯ → **Edit images** → the
+search icon on Primary / Backdrop / Thumb: all options are listed with their
+resolution and source, the current default first. Picking one in Jellyfin
+keeps it until you run a refresh with *Replace existing images*; to make a
+choice Hana's own default as well (so it survives that), use
+`POST /v1/releases/{id}/images/select {"candidate_id": N}` — the ids are in
+`GET /v1/releases/{id}/candidates`.
+
+**Actresses: one person, every stage name.** Performers who changed agency
+appear under several names (e.g. 本庄鈴 / 中谷凛). Hana keeps one person per
+human and shows her best-known name everywhere:
+
+- credits written as `本庄鈴（中谷凛）` are split into name + former name;
+- ThePornDB performer aliases are merged in (with a token);
+- romanizations are matched regardless of order/long vowels
+  (`Honjo Suzu` = `Suzu Honjou`); Hana's own LLM romanizations only group
+  names within one release, so homophones (本庄鈴 / 本条鈴) stay separate;
+- the main name is the one with the most gfriends photo sources and library
+  credits (ThePornDB's canonical name gets a bonus); ties go to the most
+  recent credit;
+- a film that credited her under another name shows **"as 中谷凛"** under her
+  main name in the cast list, and her person page lists *Also known as*.
+
+Photos: several per actress from [gfriends](https://github.com/gfriends/gfriends)
+(~100k JAV portraits), ThePornDB and JavBus, all offered in the person's
+**Edit images**. In Jellyfin, tick **Hana** wherever your version lists the
+metadata downloaders / image fetchers for **People** (Dashboard → Libraries,
+or the server-wide Metadata settings), and move it to the top.
+
+Fix a grouping or pick a different main name in `people_aliases.yaml`
+(appdata), then restart Hana:
+
+```yaml
+- primary: 本庄鈴
+  name_en: Suzu Honjo
+  aliases: [中谷凛, Rin Nakatani]
+```
+
+…or via the API: `GET /v1/people?name=中谷凛`,
+`POST /v1/people/{id}/primary {"name_ja": "...", "name_en": "..."}`,
+`POST /v1/people/merge {"ids": ["p…", "p…"], "primary": "p…"}`.
+
 ---
 
 ## API (v1)
@@ -204,6 +249,14 @@ FANZA jacket) unless a provider has a larger native portrait. Files:
 | GET | `/v1/releases/{id}/images` | images with URLs |
 | POST | `/v1/releases/{id}/retranslate` | redo translation from stored data |
 | GET | `/v1/search?q=...` | search id / title / studio / cast |
+| GET | `/v1/releases/{id}/candidates` | every poster / fanart / scene-shot option |
+| GET | `/v1/candidates/{n}.jpg` | one option (front-cover crop applied, via the VPN) |
+| POST | `/v1/releases/{id}/images/select` | `{"candidate_id": n}` make it the default |
+| GET | `/v1/people?name=` / `?q=` | person by any stage name / search |
+| GET | `/v1/people/{pid}` | person: main names, aliases, photos, releases |
+| POST | `/v1/people/{pid}/primary` | pin the main name |
+| POST | `/v1/people/merge` | group people manually |
+| POST | `/v1/people/{pid}/refresh` | redo ThePornDB / gfriends lookups |
 | POST | `/v1/scrape` | `{"id": "SSNI-672-4K", "force": false, "providers": ["javbus"]}` |
 | POST | `/v1/scan` | `{"dir": "/library"}` — background bulk scrape |
 | GET | `/v1/translate/health` | LocalAI status + sample translation |

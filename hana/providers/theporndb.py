@@ -106,8 +106,14 @@ class ThePornDBProvider(Provider):
             parent = p.get("parent") if isinstance(p.get("parent"), dict) else {}
             name = parent.get("name") or p.get("name")
             if name:
+                aliases = [a for a in [p.get("name"), *(p.get("aliases") or []),
+                                       *(parent.get("aliases") or [])]
+                           if isinstance(a, str) and a.strip() and a != name]
+                img = next((x for x in (parent.get("image"), p.get("image"), parent.get("face"),
+                                        p.get("face")) if isinstance(x, str) and x), None)
                 rec.people.append({"name": name, "name_lang": "en", "name_en": name,
-                                   "role": "actor"})
+                                   "role": "actor", "tpdb_name": name, "tpdb_aliases": aliases,
+                                   **({"image": img} if img else {})})
         for d in n.get("directors") or []:
             if isinstance(d, dict) and d.get("name"):
                 rec.director = rec.director or d["name"]

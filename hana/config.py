@@ -152,6 +152,17 @@ class ProvidersConfig:
 
 
 @dataclass
+class PeopleConfig:
+    enabled: bool = True
+    # actress portraits from github.com/gfriends/gfriends (index cached
+    # next to the database, refreshed every N days)
+    gfriends: bool = True
+    gfriends_refresh_days: int = 7
+    # your own groupings / main names (YAML list, see README)
+    aliases_file: str = "people_aliases.yaml"
+
+
+@dataclass
 class ApiConfig:
     host: str = "0.0.0.0"
     port: int = 8090
@@ -167,6 +178,7 @@ class Config:
     storage: StorageConfig = field(default_factory=StorageConfig)
     providers: ProvidersConfig = field(default_factory=ProvidersConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
+    people: PeopleConfig = field(default_factory=PeopleConfig)
     # folder of the loaded config file (for resolving relative paths)
     base_dir: str = ""
 
@@ -233,7 +245,7 @@ def _apply_data(cfg: Config, data: dict) -> Config:
     sections = {
         "net": cfg.net, "browser": cfg.browser, "translate": cfg.translate,
         "images": cfg.images, "storage": cfg.storage,
-        "providers": cfg.providers, "api": cfg.api,
+        "providers": cfg.providers, "api": cfg.api, "people": cfg.people,
     }
     for key, section in sections.items():
         sub = data.get(key) or {}

@@ -23,7 +23,7 @@ import re
 from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from . import __version__
@@ -31,6 +31,7 @@ from .config import Config, load
 from .models import has_cjk
 from .providers import available_providers, get_provider_class
 from .scraper import Scraper
+from .people import image_id
 from .versions import extract
 
 log = logging.getLogger("hana.api")
@@ -96,6 +97,18 @@ def _public(rec: dict, request: Request) -> dict:
             img["url"] = f"{base}/{os.path.basename(img['path'])}"
     rec["images"] = imgs
     rec["variants"] = s.db.get_variants(rid)
+    linked = s.db.release_people(rid)
+    if linked:   # people grouped across stage names, with their main names
+        from .people import name_key
+        rec["people"] = [{"person_id": p["person_id"], "role": p["role"],
+                          "name": p.get("name_ja") or p.get("credited") or p.get("name_en"),
+                          "name_en": p.get("name_en"), "credited": p.get("credited"),
+                          # set when this release used an older/other stage name
+                          "credited_as": p.get("credited") if p.get("credited") and
+                          name_key(p["credited"]) not in {name_key(p.get("name_ja") or ""),
+                                                          name_key(p.get("name_en") or "")} else None,
+                          "image_url": _person_image_url(request, p["person_id"])}
+                         for p in linked]
     # convenience flat lists for simple clients
     rec["genres_en"] = [g.get("en") or g.get("original") for g in rec.get("genres") or []]
     rec["actors_en"] = [p.get("name_en") or p.get("name") for p in rec.get("people") or []
@@ -105,9 +118,34 @@ def _public(rec: dict, request: Request) -> dict:
     return rec
 
 
+def _base(request: Request) -> str:
+    return str(request.base_url).rstrip("/")
+
+
+def _person_image_url(request: Request, person_id: str) -> Optional[str]:
+    p = _scraper().db.get_person(person_id)
+    if not p or not p.get("images"):
+        return None
+    return f"{_base(request)}/v1/people/{person_id}/images/{image_id(p['images'][0]['url'])}.jpg"
+
+
+def _person_public(p: dict, request: Request, with_releases: bool = True) -> dict:
+    s = _scraper()
+    out = dict(p)
+    out["images"] = [dict(i, id=image_id(i["url"]),
+                          proxy_url=f"{_base(request)}/v1/people/{p['person_id']}/images/"
+                                    f"{image_id(i['url'])}.jpg") for i in p.get("images") or []]
+    out["also_known_as"] = [a["name"] for a in p.get("aliases") or []
+                            if a["name"] not in (p.get("name_ja"), p.get("name_en"))]
+    if with_releases:
+        out["releases"] = s.db.person_releases(p["person_id"])
+    return out
+
+
 class ScrapeRequest(BaseModel):
     id: str
     force: bool = False
+    refresh_images: bool = False
     providers: Optional[list[str]] = None
 
 
@@ -167,6 +205,146 @@ async def get_images(release_id: str, request: Request) -> dict:
     return {"id": rid, "images": _public(rec, request)["images"]}
 
 
+@app.get("/v1/releases/{release_id}/candidates")
+async def get_candidates(release_id: str, request: Request) -> dict:
+    """Every poster / fanart / sample-shot option for a release, served
+    through Hana (``url``) with the current defaults listed first."""
+    s = _scraper()
+    rid = _rid(release_id)
+    rec = s.db.get_release(rid)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="not found")
+    cands = s.db.get_candidates(rid)
+    if not cands:   # scraped before candidates existed: collect them once
+        await s.scrape(rid, force=True, refresh_images=False)
+        cands = s.db.get_candidates(rid)
+    base = _base(request)
+    out = [{"id": c["cand_id"], "kind": c["kind"], "provider": c.get("provider"),
+            "cropped": bool(c.get("crop")), "width": c.get("width"), "height": c.get("height"),
+            "source_url": c["url"], "url": f"{base}/v1/candidates/{c['cand_id']}.jpg"}
+           for c in cands]
+    current = _public(rec, request)["images"]
+    return {"id": rid, "current": current, "candidates": out}
+
+
+@app.get("/v1/candidates/{cand_id}.jpg")
+async def candidate_image(cand_id: int) -> Response:
+    s = _scraper()
+    cand = s.db.get_candidate(cand_id)
+    if cand is None:
+        raise HTTPException(status_code=404, detail="no such candidate")
+    data = await s.images.candidate_bytes(cand)
+    if data is None:
+        raise HTTPException(status_code=502, detail="source image unavailable")
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=604800"})
+
+
+class SelectRequest(BaseModel):
+    candidate_id: int
+
+
+@app.post("/v1/releases/{release_id}/images/select")
+async def select_image(release_id: str, req: SelectRequest, request: Request) -> dict:
+    """Make a candidate the default poster/fanart (survives re-scrapes and
+    Jellyfin "replace existing images" refreshes)."""
+    s = _scraper()
+    rid = _rid(release_id)
+    imgs = await s.images.select(rid, req.candidate_id)
+    if imgs is None:
+        raise HTTPException(status_code=404, detail="candidate not found for this release")
+    rec = s.db.get_release(rid)
+    return _public(rec, request)
+
+
+# ---- people ---------------------------------------------------------------
+
+@app.get("/v1/people")
+async def find_people(request: Request, name: Optional[str] = None, q: Optional[str] = None,
+                      limit: int = Query(20, le=100)) -> dict:
+    """``name``: exact lookup by any alias / romanization; ``q``: search."""
+    s = _scraper()
+    from .people import name_key
+    ids: list[str] = []
+    if name:
+        pid = s.db.person_by_key(name_key(name) or "")
+        if pid is None:      # a romanized display name (main name) is not a key
+            ids = [i for i in s.db.search_people(name, limit)
+                   if (s.db.get_person(i) or {}).get("name_en") == name][:1]
+        else:
+            ids = [pid]
+    elif q:
+        ids = s.db.search_people(q, limit)
+    return {"results": [_person_public(p, request, with_releases=False)
+                        for p in (s.db.get_person(i) for i in ids) if p]}
+
+
+@app.get("/v1/people/{person_id}")
+async def get_person(person_id: str, request: Request) -> dict:
+    p = _scraper().db.get_person(person_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return _person_public(p, request)
+
+
+@app.get("/v1/people/{person_id}/images/{img}.jpg")
+async def person_image(person_id: str, img: str) -> Response:
+    s = _scraper()
+    p = s.db.get_person(person_id)
+    match = next((i for i in (p or {}).get("images") or [] if image_id(i["url"]) == img), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail="not found")
+    data = await s.images.person_image_bytes(person_id, match)
+    if data is None:
+        raise HTTPException(status_code=502, detail="source image unavailable")
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"Cache-Control": "public, max-age=604800"})
+
+
+class PrimaryRequest(BaseModel):
+    name_ja: Optional[str] = None
+    name_en: Optional[str] = None
+
+
+@app.post("/v1/people/{person_id}/primary")
+async def set_primary(person_id: str, req: PrimaryRequest, request: Request) -> dict:
+    s = _scraper()
+    if s.people is None:
+        raise HTTPException(status_code=400, detail="people disabled")
+    p = s.people.set_primary(person_id, req.name_ja, req.name_en)
+    if p is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return _person_public(p, request)
+
+
+class MergeRequest(BaseModel):
+    ids: list[str]
+    primary: Optional[str] = None
+
+
+@app.post("/v1/people/merge")
+async def merge_people(req: MergeRequest, request: Request) -> dict:
+    s = _scraper()
+    if s.people is None:
+        raise HTTPException(status_code=400, detail="people disabled")
+    p = s.people.merge(req.ids, req.primary)
+    if p is None:
+        raise HTTPException(status_code=404, detail="no such people")
+    return _person_public(p, request)
+
+
+@app.post("/v1/people/{person_id}/refresh")
+async def refresh_person(person_id: str, request: Request) -> dict:
+    """Re-run ThePornDB / gfriends lookups for one person."""
+    s = _scraper()
+    if s.people is None:
+        raise HTTPException(status_code=400, detail="people disabled")
+    p = await s.people.enrich(person_id, force=True)
+    if p is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return _person_public(p, request)
+
+
 @app.post("/v1/releases/{release_id}/retranslate")
 async def retranslate(release_id: str, request: Request) -> dict:
     rec = await _scraper().retranslate(_rid(release_id))
@@ -188,7 +366,8 @@ async def scrape(req: ScrapeRequest, request: Request) -> dict:
         unknown = [p for p in req.providers if get_provider_class(p) is None]
         if unknown:
             raise HTTPException(status_code=400, detail=f"unknown providers: {unknown}")
-    rec = await s.scrape(req.id, force=req.force, providers=req.providers)
+    rec = await s.scrape(req.id, force=req.force, providers=req.providers,
+                         refresh_images=req.refresh_images)
     cid = extract(req.id)
     attempts = s.last_results.get(cid.value) if cid else None
     if rec is None:

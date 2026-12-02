@@ -18,6 +18,7 @@ from .httpclient import HttpClient
 from .images import ImageStore
 from .merge import merge_results
 from .models import CanonicalId, ProviderResult, RawRecord, Verdict, has_cjk
+from .people import PeopleService, split_aliases
 from .providers import get_provider_class
 from .translate import Translator
 from .versions import extract, suffix_label
@@ -34,6 +35,8 @@ class Scraper:
                                use_browser=cfg.providers.use_browser)
         self.images = ImageStore(self.fetcher, self.db, cfg.images)
         self.translator = Translator(cfg.translate, self.db, root_cfg=cfg)
+        self.people = PeopleService(cfg, self.db, self.http, self.translator) \
+            if cfg.people.enabled else None
         self._providers = self._build(cfg.providers.enabled)
         self._locks: dict[str, asyncio.Lock] = {}
         self.last_results: dict[str, list[dict]] = {}
@@ -55,7 +58,8 @@ class Scraper:
     # ---- single id ----------------------------------------------------
 
     async def scrape(self, raw_id: str, *, force: bool = False,
-                     providers: Optional[list[str]] = None) -> Optional[dict]:
+                     providers: Optional[list[str]] = None,
+                     refresh_images: bool = False) -> Optional[dict]:
         """Scrape one id (suffixes / filename noise allowed), merge,
         download artwork, translate, persist; return the stored record."""
         cid = extract(raw_id or "")
@@ -72,10 +76,10 @@ class Scraper:
                 existing = self.db.get_release(cid.value)
                 if existing is not None:
                     return existing
-            return await self._scrape_locked(cid, providers, force)
+            return await self._scrape_locked(cid, providers, refresh_images)
 
     async def _scrape_locked(self, cid: CanonicalId, providers: Optional[list[str]],
-                             force: bool) -> Optional[dict]:
+                             refresh_images: bool) -> Optional[dict]:
         provs = self._build(providers) if providers else self._providers
 
         async def run(p) -> ProviderResult:
@@ -100,14 +104,26 @@ class Scraper:
             return None
         merged.canonical_id = cid.value
 
+        _split_people(merged)
         try:
-            await self.images.store(merged, force=force)
+            # existing default poster/fanart are kept unless explicitly
+            # refreshed (they may be the user's own choice)
+            await self.images.store(merged, force=refresh_images)
         except Exception as exc:  # artwork must never sink the metadata
             log.warning("image stage failed for %s: %s", cid.value, exc)
 
         extra = await self.translate_record(merged)
         self.db.upsert_release(merged, prov, extra=extra)
+        await self._resolve_people(cid.value, merged.people)
         return self.db.get_release(cid.value)
+
+    async def _resolve_people(self, release_id: str, people: list[dict]) -> None:
+        if self.people is None or not people:
+            return
+        try:
+            await self.people.resolve_release(release_id, people)
+        except Exception as exc:  # never lose a release over people linking
+            log.warning("people resolution failed for %s: %s", release_id, exc)
 
     # ---- translation --------------------------------------------------
 
@@ -185,6 +201,7 @@ class Scraper:
                 en = await tr.translate(p["name"], "ja", "name", hint=p.get("reading"))
                 if en:
                     p["name_en"] = en
+                    p["name_en_llm"] = True
                 else:
                     pending = True
         merged.people = _dedupe_people(merged.people)
@@ -207,6 +224,7 @@ class Scraper:
         merged.genres = rec.get("genres") or []
         merged.people = rec.get("people") or []
         merged.raw = self.db.get_raw(release_id)
+        _split_people(merged)
         extra = await self.translate_record(merged)
         self.db.update_fields(
             release_id,
@@ -218,6 +236,7 @@ class Scraper:
             genres_json=json.dumps(merged.genres, ensure_ascii=False),
             people_json=json.dumps(merged.people, ensure_ascii=False),
             pending=1 if extra.get("pending") else 0)
+        await self._resolve_people(release_id, merged.people)
         return self.db.get_release(release_id)
 
     async def backfill_pending(self, limit: int = 50) -> int:
@@ -269,6 +288,22 @@ class Scraper:
         return [r for r in (self.db.get_release(i) for i in self.db.search(text, limit)) if r]
 
 
+def _split_people(merged: RawRecord) -> None:
+    """``本庄鈴（中谷凛）`` -> name ``本庄鈴`` + alias ``中谷凛`` *before*
+    translation, so the LLM romanizes one name rather than a mashup."""
+    for p in merged.people:
+        name, aliases = split_aliases(p.get("name") or "")
+        if name:
+            p["name"] = name
+        if aliases:
+            p["aliases"] = list(dict.fromkeys([*(p.get("aliases") or []), *aliases]))
+        if p.get("name_en"):
+            en, en_aliases = split_aliases(p["name_en"])
+            p["name_en"] = en or p["name_en"]
+            if en_aliases:
+                p["aliases_en"] = list(dict.fromkeys([*(p.get("aliases_en") or []), *en_aliases]))
+
+
 def _dedupe_genres(genres: list[dict], blocklist: list[str]) -> list[dict]:
     block = {b.strip().lower() for b in blocklist or []}
     out, seen = [], set()
@@ -295,6 +330,13 @@ def _dedupe_people(people: list[dict]) -> list[dict]:
             # prefer the Japanese original as "name" when one side has it
             if has_cjk(p.get("name")) and not has_cjk(cur.get("name")):
                 cur["name"] = p["name"]
+            # a provider-supplied English name beats an LLM romanization
+            if cur.get("name_en_llm") and p.get("name_en") and not p.get("name_en_llm"):
+                cur["name_en"] = p["name_en"]
+                cur.pop("name_en_llm", None)
+            for k in ("aliases", "aliases_en", "tpdb_aliases"):
+                if p.get(k):
+                    cur[k] = list(dict.fromkeys([*(cur.get(k) or []), *p[k]]))
             for k, v in p.items():
                 cur.setdefault(k, v)
             continue

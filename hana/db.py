@@ -48,6 +48,49 @@ CREATE TABLE IF NOT EXISTS releases (
     updated_at     TEXT
 );
 
+-- every artwork option seen for a release (shown in Jellyfin "Edit images")
+CREATE TABLE IF NOT EXISTS image_candidates (
+    cand_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    release_id TEXT NOT NULL,
+    kind       TEXT NOT NULL,                 -- poster | fanart | sample
+    url        TEXT NOT NULL,                 -- source URL at the provider
+    referer    TEXT,
+    provider   TEXT,
+    crop       INTEGER DEFAULT 0,             -- 1 = front-cover crop of a jacket
+    width      INTEGER,
+    height     INTEGER,
+    content_hash TEXT,
+    rank       INTEGER DEFAULT 100,
+    UNIQUE (release_id, kind, url, crop)
+);
+CREATE INDEX IF NOT EXISTS idx_cand_release ON image_candidates(release_id);
+
+-- one row per real person; stage names are aliases of that person
+CREATE TABLE IF NOT EXISTS people (
+    person_id   TEXT PRIMARY KEY,
+    name_ja     TEXT,                         -- primary (best-known) Japanese name
+    name_en     TEXT,                         -- primary romanized name
+    aliases_json TEXT,                        -- [{name, lang, source}]
+    images_json TEXT,                         -- [{url, source, referer, width, height}]
+    tpdb_id     TEXT,
+    locked      INTEGER DEFAULT 0,            -- 1 = primary name set by the user
+    enriched_at TEXT,
+    updated_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS person_keys (
+    key        TEXT PRIMARY KEY,              -- normalized name (any alias, any script)
+    person_id  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS release_people (
+    release_id TEXT NOT NULL,
+    person_id  TEXT NOT NULL,
+    role       TEXT NOT NULL DEFAULT 'actor',
+    credited   TEXT,                          -- the name used on this release
+    ord        INTEGER DEFAULT 0,
+    PRIMARY KEY (release_id, person_id, role)
+);
+CREATE INDEX IF NOT EXISTS idx_rp_person ON release_people(person_id);
+
 CREATE TABLE IF NOT EXISTS variants (
     base_id    TEXT NOT NULL,
     suffix     TEXT NOT NULL,                 -- U / LTX / 4K / ...
@@ -363,6 +406,125 @@ class Database:
         row = c.execute(
             "SELECT * FROM images WHERE content_hash = ? LIMIT 1", (content_hash,)).fetchone()
         return dict(row) if row else None
+
+    # ---- image candidates ---------------------------------------------
+
+    def add_candidate(self, release_id: str, kind: str, url: str, *, referer: Optional[str] = None,
+                      provider: str = "", crop: bool = False, width: Optional[int] = None,
+                      height: Optional[int] = None, content_hash: Optional[str] = None,
+                      rank: int = 100) -> None:
+        with self._tx() as c:
+            c.execute(
+                """INSERT INTO image_candidates (release_id, kind, url, referer, provider, crop,
+                                                 width, height, content_hash, rank)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(release_id, kind, url, crop) DO UPDATE SET
+                       width = COALESCE(excluded.width, image_candidates.width),
+                       height = COALESCE(excluded.height, image_candidates.height),
+                       content_hash = COALESCE(excluded.content_hash, image_candidates.content_hash),
+                       referer = COALESCE(excluded.referer, image_candidates.referer),
+                       rank = MIN(excluded.rank, image_candidates.rank)""",
+                (release_id, kind, url, referer, provider, 1 if crop else 0,
+                 width, height, content_hash, rank))
+
+    def get_candidates(self, release_id: str) -> list[dict[str, Any]]:
+        c = self._conn()
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM image_candidates WHERE release_id = ? ORDER BY kind, rank, "
+            "COALESCE(width*height, 0) DESC, cand_id", (release_id,))]
+
+    def get_candidate(self, cand_id: int) -> Optional[dict[str, Any]]:
+        row = self._conn().execute("SELECT * FROM image_candidates WHERE cand_id = ?",
+                                   (cand_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_candidate_dims(self, cand_id: int, width: int, height: int) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE image_candidates SET width = ?, height = ? WHERE cand_id = ?",
+                      (width, height, cand_id))
+
+    # ---- people -------------------------------------------------------
+
+    def person_by_key(self, key: str) -> Optional[str]:
+        row = self._conn().execute("SELECT person_id FROM person_keys WHERE key = ?",
+                                   (key,)).fetchone()
+        return row["person_id"] if row else None
+
+    def get_person(self, person_id: str) -> Optional[dict[str, Any]]:
+        row = self._conn().execute("SELECT * FROM people WHERE person_id = ?",
+                                   (person_id,)).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["aliases"] = json.loads(out.pop("aliases_json") or "[]")
+        out["images"] = json.loads(out.pop("images_json") or "[]")
+        out["locked"] = bool(out.get("locked"))
+        return out
+
+    def save_person(self, p: dict[str, Any], keys: Iterable[str]) -> None:
+        with self._tx() as c:
+            c.execute(
+                """INSERT INTO people (person_id, name_ja, name_en, aliases_json, images_json,
+                                       tpdb_id, locked, enriched_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                   ON CONFLICT(person_id) DO UPDATE SET
+                       name_ja = excluded.name_ja, name_en = excluded.name_en,
+                       aliases_json = excluded.aliases_json, images_json = excluded.images_json,
+                       tpdb_id = excluded.tpdb_id, locked = excluded.locked,
+                       enriched_at = excluded.enriched_at, updated_at = datetime('now')""",
+                (p["person_id"], p.get("name_ja"), p.get("name_en"),
+                 json.dumps(p.get("aliases") or [], ensure_ascii=False),
+                 json.dumps(p.get("images") or [], ensure_ascii=False),
+                 p.get("tpdb_id"), 1 if p.get("locked") else 0, p.get("enriched_at")))
+            for k in keys:
+                if k:
+                    c.execute("INSERT INTO person_keys (key, person_id) VALUES (?, ?) "
+                              "ON CONFLICT(key) DO UPDATE SET person_id = excluded.person_id",
+                              (k, p["person_id"]))
+
+    def merge_people(self, keep: str, drop: str) -> None:
+        """Fold person ``drop`` into ``keep`` (keys, credits). Caller merges
+        aliases/images onto ``keep`` first."""
+        if keep == drop:
+            return
+        with self._tx() as c:
+            c.execute("UPDATE person_keys SET person_id = ? WHERE person_id = ?", (keep, drop))
+            for r in c.execute("SELECT release_id, role, credited, ord FROM release_people "
+                               "WHERE person_id = ?", (drop,)).fetchall():
+                c.execute("INSERT OR IGNORE INTO release_people (release_id, person_id, role, "
+                          "credited, ord) VALUES (?, ?, ?, ?, ?)",
+                          (r["release_id"], keep, r["role"], r["credited"], r["ord"]))
+            c.execute("DELETE FROM release_people WHERE person_id = ?", (drop,))
+            c.execute("DELETE FROM people WHERE person_id = ?", (drop,))
+
+    def set_release_people(self, release_id: str, credits: list[tuple[str, str, str]]) -> None:
+        """credits: [(person_id, role, credited_name)] in display order."""
+        with self._tx() as c:
+            c.execute("DELETE FROM release_people WHERE release_id = ?", (release_id,))
+            for i, (pid, role, credited) in enumerate(credits):
+                c.execute("INSERT OR IGNORE INTO release_people (release_id, person_id, role, "
+                          "credited, ord) VALUES (?, ?, ?, ?, ?)", (release_id, pid, role, credited, i))
+
+    def release_people(self, release_id: str) -> list[dict[str, Any]]:
+        c = self._conn()
+        return [dict(r) for r in c.execute(
+            """SELECT rp.person_id, rp.role, rp.credited, p.name_ja, p.name_en
+               FROM release_people rp JOIN people p ON p.person_id = rp.person_id
+               WHERE rp.release_id = ? ORDER BY rp.ord""", (release_id,))]
+
+    def person_releases(self, person_id: str) -> list[dict[str, Any]]:
+        c = self._conn()
+        return [dict(r) for r in c.execute(
+            """SELECT rp.release_id, rp.credited, rp.role, r.release_date
+               FROM release_people rp LEFT JOIN releases r ON r.id = rp.release_id
+               WHERE rp.person_id = ? ORDER BY r.release_date""", (person_id,))]
+
+    def search_people(self, text: str, limit: int = 20) -> list[str]:
+        like = f"%{text}%"
+        c = self._conn()
+        return [r["person_id"] for r in c.execute(
+            "SELECT person_id FROM people WHERE name_ja LIKE ? OR name_en LIKE ? "
+            "OR aliases_json LIKE ? LIMIT ?", (like, like, like, limit))]
 
     def count(self) -> int:
         c = self._conn()

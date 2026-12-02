@@ -43,6 +43,7 @@ def tmp_config() -> Config:
     cfg.translate.backfill_interval = 0
     cfg.browser.enabled = False
     cfg.providers.use_browser = False
+    cfg.people.gfriends = False          # no network in tests
     return cfg
 
 
@@ -539,8 +540,13 @@ class TestImages(unittest.TestCase):
         files = {"tiny": b"x" * 100, "big": jpeg(800, 538)}
         imgs, http = self._store(files, [{"kind": "cover", "url": "tiny"}, {"kind": "cover", "url": "big"}])
         self.assertEqual({i["kind"] for i in imgs}, {"poster", "fanart"})
-        imgs2, http2 = self._store(files, [{"kind": "cover", "url": "big"}])
-        self.assertEqual(http2.calls, [])   # already on disk -> nothing downloaded
+        poster = [i for i in imgs if i["kind"] == "poster"][0]
+        before = os.path.getmtime(poster["path"])
+        files2 = {"big": jpeg(1000, 672)}      # a bigger jacket appears later
+        self._store(files2, [{"kind": "cover", "url": "big"}])
+        self.assertEqual(os.path.getmtime(poster["path"]), before)   # default kept
+        cands = self.db.get_candidates("SSNI-672")
+        self.assertEqual(len([c for c in cands if c["kind"] == "fanart"]), 1)  # no duplicates
 
 
 # ---------------------------------------------------------------------------
@@ -613,6 +619,153 @@ class TestEndToEnd(unittest.TestCase):
         rec = s.db.get_release("SSNI-672")
         self.assertEqual(rec["title_en"], "Rookie No.1")
         self.assertFalse(rec["pending"])
+        run(s.close())
+
+
+# ---------------------------------------------------------------------------
+# people: aliases, grouping, main name
+# ---------------------------------------------------------------------------
+class TestPeople(unittest.TestCase):
+    def _scraper(self, answers=None, overrides=None):
+        from hana.scraper import Scraper
+        cfg = tmp_config()
+        cfg.providers.enabled = []
+        cfg.people.gfriends = True           # index injected below, never downloaded
+        if overrides is not None:
+            path = os.path.join(os.path.dirname(cfg.storage.sqlite_path), "people_aliases.yaml")
+            import yaml
+            with open(path, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(overrides, fh, allow_unicode=True)
+            cfg.people.aliases_file = path
+        s = Scraper(cfg)
+        s.translator._client = httpx.AsyncClient(
+            base_url=cfg.translate.llm_base_url,
+            transport=mock_localai(answers or {"本庄鈴": "Suzu Honjo", "中谷凛": "Rin Nakatani",
+                                               "本条鈴": "Suzu Honjo", "新作": "New Work"}))
+        s.images.fetcher = mock.Mock(http=FakeHttp({}))
+        # gfriends: photos filed under 本庄鈴 (well known) but none under 中谷凛
+        s.people.gfriends._index = {"ja:本庄鈴": [("y-Minnano", "本庄鈴.jpg"), ("y-AVDC", "本庄鈴.jpg")]}
+        return s
+
+    @staticmethod
+    def _provider(credits_by_id):
+        class P:
+            name = "fake"
+
+            async def fetch(self, cid):
+                return _ok("fake", cid.value, title_original="新作", title_lang="ja",
+                           people=[dict(c) for c in credits_by_id[cid.value]])
+        return P()
+
+    def test_split_aliases_and_keys(self):
+        from hana.people import name_key, split_aliases
+        self.assertEqual(split_aliases("本庄鈴（中谷凛）"), ("本庄鈴", ["中谷凛"]))
+        self.assertEqual(split_aliases("A (B、C)"), ("A", ["B", "C"]))
+        self.assertEqual(name_key("Honjo Suzu"), name_key("Suzu Honjou"))
+        self.assertEqual(name_key("本庄 鈴"), name_key("本庄鈴"))
+
+    def test_start_085_two_credits_one_person(self):
+        """JavBus credits 本庄鈴（中谷凛）, ThePornDB credits Suzu Honjo:
+        previously two cast members ("Honjo Nakatani Rin" + "Suzu Honjo")."""
+        s = self._scraper()
+        s._providers = [self._provider({"START-085": [
+            {"name": "本庄鈴（中谷凛）", "role": "actor", "_provider": "javbus",
+             "image": "https://www.javbus.com/pics/actress/abc_a.jpg"},
+            {"name": "Suzu Honjo", "name_en": "Suzu Honjo", "role": "actor",
+             "tpdb_name": "Suzu Honjo", "_provider": "theporndb"}]})]
+        run(s.scrape("START-085"))
+        cast = s.db.release_people("START-085")
+        self.assertEqual(len(cast), 1)
+        p = s.db.get_person(cast[0]["person_id"])
+        self.assertEqual((p["name_ja"], p["name_en"]), ("本庄鈴", "Suzu Honjo"))
+        names = {a["name"] for a in p["aliases"]}
+        self.assertTrue({"本庄鈴", "中谷凛", "Suzu Honjo"} <= names)
+        sources = [i["source"] for i in p["images"]]
+        self.assertIn("https://www.javbus.com/pics/actress/abc_a.jpg", [i["url"] for i in p["images"]])
+        self.assertTrue(any(x.startswith("gfriends/") for x in sources))
+        run(s.close())
+
+    def test_old_name_release_joins_and_shows_main_name(self):
+        s = self._scraper()
+        s._providers = [self._provider({
+            "ABC-001": [{"name": "中谷凛", "role": "actor"}],
+            "START-085": [{"name": "本庄鈴（中谷凛）", "role": "actor"}]})]
+        run(s.scrape("ABC-001"))
+        run(s.scrape("START-085"))
+        a = s.db.release_people("ABC-001")
+        b = s.db.release_people("START-085")
+        self.assertEqual(a[0]["person_id"], b[0]["person_id"])
+        self.assertEqual(a[0]["credited"], "中谷凛")       # what the release said
+        self.assertEqual(a[0]["name_ja"], "本庄鈴")        # her best-known name
+        run(s.close())
+
+    def test_homophones_stay_separate(self):
+        """本庄鈴 and 本条鈴 both romanize to "Suzu Honjo" — different people."""
+        s = self._scraper()
+        s._providers = [self._provider({
+            "AAA-001": [{"name": "本庄鈴", "role": "actor"}],
+            "BBB-002": [{"name": "本条鈴", "role": "actor"}]})]
+        run(s.scrape("AAA-001"))
+        run(s.scrape("BBB-002"))
+        self.assertNotEqual(s.db.release_people("AAA-001")[0]["person_id"],
+                            s.db.release_people("BBB-002")[0]["person_id"])
+        run(s.close())
+
+    def test_user_override_groups_and_pins_main_name(self):
+        s = self._scraper(overrides=[{"primary": "中谷凛", "name_en": "Rin Nakatani",
+                                      "aliases": ["本庄鈴"]}])
+        s._providers = [self._provider({
+            "AAA-001": [{"name": "本庄鈴", "role": "actor"}],
+            "BBB-002": [{"name": "中谷凛", "role": "actor"}]})]
+        run(s.scrape("AAA-001"))
+        run(s.scrape("BBB-002"))
+        a, b = s.db.release_people("AAA-001")[0], s.db.release_people("BBB-002")[0]
+        self.assertEqual(a["person_id"], b["person_id"])
+        self.assertEqual((a["name_ja"], a["name_en"]), ("中谷凛", "Rin Nakatani"))
+        run(s.close())
+
+    def test_manual_merge_and_primary(self):
+        s = self._scraper()
+        s._providers = [self._provider({
+            "AAA-001": [{"name": "本庄鈴", "role": "actor"}],
+            "BBB-002": [{"name": "中谷凛", "role": "actor"}]})]
+        run(s.scrape("AAA-001"))
+        run(s.scrape("BBB-002"))
+        ida = s.db.release_people("AAA-001")[0]["person_id"]
+        idb = s.db.release_people("BBB-002")[0]["person_id"]
+        merged = s.people.merge([idb, ida], primary=ida)
+        self.assertEqual(s.db.release_people("BBB-002")[0]["person_id"], ida)
+        self.assertIsNone(s.db.get_person(idb))
+        p = s.people.set_primary(ida, "本庄鈴", "Suzu Honjo")
+        self.assertTrue(p["locked"])
+        self.assertIn("中谷凛", {a["name"] for a in merged["aliases"]})
+        run(s.close())
+
+    def test_tpdb_performer_aliases_link_records(self):
+        """ThePornDB performer search returns aliases -> two records merge."""
+        s = self._scraper()
+        s.cfg.providers.tpdb_token = "tok"
+
+        class Resp:
+            status_code = 200
+
+            def json(self):
+                return {"data": [{"id": 77, "name": "Suzu Honjo", "aliases": ["Rin Nakatani", "中谷凛"],
+                                  "image": "https://cdn.tpdb/suzu.jpg", "posters": [{"url": "https://cdn.tpdb/p1.jpg"}]}]}
+
+        async def get(provider, url, headers=None, params=None):
+            return Resp()
+        s.people.http = mock.Mock(get=get)
+        s._providers = [self._provider({
+            "AAA-001": [{"name": "中谷凛", "role": "actor"}],
+            "BBB-002": [{"name": "本庄鈴", "name_en": "Suzu Honjo", "role": "actor", "_provider": "javbus"}]})]
+        run(s.scrape("AAA-001"))
+        run(s.scrape("BBB-002"))
+        a, b = s.db.release_people("AAA-001")[0], s.db.release_people("BBB-002")[0]
+        self.assertEqual(a["person_id"], b["person_id"])
+        p = s.db.get_person(a["person_id"])
+        self.assertEqual(p["name_en"], "Suzu Honjo")
+        self.assertIn("https://cdn.tpdb/p1.jpg", [i["url"] for i in p["images"]])
         run(s.close())
 
 
@@ -699,6 +852,38 @@ class TestApi(unittest.TestCase):
                                  "SSNI-672")
                 self.assertEqual(client.get("/images/..%2F..%2Fetc%2Fpasswd").status_code, 404)
                 self.assertEqual(client.get("/v1/debug/nope/SSNI-672").status_code, 404)
+
+                # candidates: jacket -> fanart + cropped poster, served via Hana
+                s.images.fetcher = mock.Mock(http=FakeHttp({"jacket": jpeg(800, 538)}))
+                run(s.images.store(RawRecord(provider="x", canonical_id="SSNI-672",
+                                             images=[{"kind": "cover", "url": "jacket"},
+                                                     {"kind": "sample", "url": "shot1"}])))
+                c = client.get("/v1/releases/SSNI-672/candidates").json()
+                kinds = sorted((x["kind"], x["cropped"]) for x in c["candidates"])
+                self.assertEqual(kinds, [("fanart", False), ("poster", True), ("sample", False)])
+                crop = [x for x in c["candidates"] if x["cropped"]][0]
+                r = client.get(crop["url"].replace("http://testserver", ""))
+                self.assertEqual(r.status_code, 200)
+                from PIL import Image
+                self.assertEqual(Image.open(io.BytesIO(r.content)).size, (379, 538))
+                sel = client.post("/v1/releases/SSNI-672/images/select",
+                                  json={"candidate_id": crop["id"]}).json()
+                self.assertIn("poster", [i["kind"] for i in sel["images"]])
+
+                # people
+                s.db.save_person({"person_id": "p1", "name_ja": "本庄鈴", "name_en": "Suzu Honjo",
+                                  "aliases": [{"name": "本庄鈴", "lang": "ja"},
+                                              {"name": "中谷凛", "lang": "ja"}]},
+                                 ["ja:本庄鈴", "ja:中谷凛"])
+                s.db.set_release_people("SSNI-672", [("p1", "actor", "中谷凛")])
+                rec = client.get("/v1/releases/SSNI-672").json()
+                self.assertEqual(rec["people"][0]["name_en"], "Suzu Honjo")
+                self.assertEqual(rec["people"][0]["credited"], "中谷凛")
+                found = client.get("/v1/people", params={"name": "中谷凛"}).json()["results"]
+                self.assertEqual(found[0]["person_id"], "p1")
+                self.assertEqual(found[0]["also_known_as"], ["中谷凛"])
+                found = client.get("/v1/people", params={"name": "Suzu Honjo"}).json()["results"]
+                self.assertEqual(found[0]["person_id"], "p1")
 
 
 if __name__ == "__main__":

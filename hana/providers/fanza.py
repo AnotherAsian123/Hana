@@ -169,6 +169,10 @@ class FanzaProvider(Provider):
         large = (it.get("imageURL") or {}).get("large")
         if large:
             rec.images.append({"kind": "cover", "url": large})
+        samples = ((it.get("sampleImageURL") or {}).get("sample_l") or {}).get("image") or []
+        for u in samples[:30]:
+            if isinstance(u, str):
+                rec.images.append({"kind": "sample", "url": u})
         return rec
 
     # ---- search for the real content id --------------------------------

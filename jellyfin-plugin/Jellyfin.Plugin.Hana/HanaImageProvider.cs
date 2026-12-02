@@ -52,7 +52,13 @@ public class HanaImageProvider(IHttpClientFactory clients, ILogger<HanaImageProv
         }
 
         var images = new List<RemoteImageInfo>();
-        foreach (var image in release?.Images ?? [])
+        if (release is null)
+        {
+            return images;
+        }
+
+        // current defaults first (what an automatic refresh picks) ...
+        foreach (var image in release.Images)
         {
             var url = GetImageUrl(config.ScraperBaseUrl, image);
             if (url is null || string.IsNullOrWhiteSpace(image.Kind))
@@ -72,8 +78,50 @@ public class HanaImageProvider(IHttpClientFactory clients, ILogger<HanaImageProv
             }
         }
 
+        // ... then every alternative Hana found (Plex-style choice in "Edit images")
+        List<ScraperClient.Candidate> candidates;
+        try
+        {
+            candidates = await ScraperClient.GetCandidatesAsync(http, config.ScraperBaseUrl, release.Id, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            candidates = [];
+        }
+
+        foreach (var c in candidates.Where(c => !string.IsNullOrWhiteSpace(c.Url)))
+        {
+            var label = (c.Provider ?? "Hana") + (c.Cropped ? " (front cover)" : string.Empty);
+            switch (c.Kind)
+            {
+                case "poster":
+                    images.Add(Candidate(c, ImageType.Primary, label, 8));
+                    break;
+                case "fanart":
+                    images.Add(Candidate(c, ImageType.Backdrop, label, 8));
+                    images.Add(Candidate(c, ImageType.Thumb, label, 8));
+                    break;
+                case "sample":
+                    images.Add(Candidate(c, ImageType.Backdrop, label + " (scene)", 5));
+                    break;
+            }
+        }
+
         return images;
     }
+
+    // Jellyfin orders choices by language, then CommunityRating: the current
+    // default (10) first, jacket options (8), then scene shots (5).
+    private static RemoteImageInfo Candidate(ScraperClient.Candidate c, ImageType type, string provider, double rating) => new()
+    {
+        ProviderName = provider,
+        Type = type,
+        Url = c.Url,
+        Width = c.Width,
+        Height = c.Height,
+        Language = "en",
+        CommunityRating = rating
+    };
 
     private RemoteImageInfo Info(string url, ImageType type, ScraperClient.Image image) => new()
     {
@@ -82,7 +130,8 @@ public class HanaImageProvider(IHttpClientFactory clients, ILogger<HanaImageProv
         Url = url,
         Width = image.Width,
         Height = image.Height,
-        Language = "en"
+        Language = "en",
+        CommunityRating = 10
     };
 
     /// <inheritdoc />
@@ -121,14 +170,17 @@ public class HanaImageProvider(IHttpClientFactory clients, ILogger<HanaImageProv
         return new Uri(directory, Uri.EscapeDataString(fileName)).AbsoluteUri;
     }
 
-    internal static async Task<HttpResponseMessage> FetchImageAsync(IHttpClientFactory clients, string url, CancellationToken cancellationToken)
+    internal static Task<HttpResponseMessage> FetchImageAsync(IHttpClientFactory clients, string url, CancellationToken cancellationToken) =>
+        FetchImageCoreAsync(clients, url, cancellationToken);
+
+    private static async Task<HttpResponseMessage> FetchImageCoreAsync(IHttpClientFactory clients, string url, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration;
         var directory = GetImageDirectory(config?.ScraperBaseUrl);
         if (directory is null || config is null
             || !Uri.TryCreate(url, UriKind.Absolute, out var image)
             || image.GetLeftPart(UriPartial.Authority) != directory.GetLeftPart(UriPartial.Authority)
-            || !image.AbsolutePath.StartsWith(directory.AbsolutePath, StringComparison.Ordinal))
+            || !IsHanaImagePath(image.AbsolutePath, directory.AbsolutePath))
         {
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
@@ -136,6 +188,12 @@ public class HanaImageProvider(IHttpClientFactory clients, ILogger<HanaImageProv
         var http = HanaMetadataProvider.CreateClient(clients, config);
         return await http.GetAsync(image, cancellationToken).ConfigureAwait(false);
     }
+
+    // only ever fetch Hana's own image routes (posters, candidates, people photos)
+    private static bool IsHanaImagePath(string path, string imagesDir) =>
+        path.StartsWith(imagesDir, StringComparison.Ordinal)
+        || path.StartsWith("/v1/candidates/", StringComparison.Ordinal)
+        || (path.StartsWith("/v1/people/", StringComparison.Ordinal) && path.Contains("/images/", StringComparison.Ordinal));
 
     private static Uri? GetImageDirectory(string? baseUrl)
     {

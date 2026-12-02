@@ -25,7 +25,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /root/.cache
 
 COPY hana ./hana
-COPY config.yaml genre_dict.json ./
+COPY config.yaml genre_dict.json people_aliases.yaml ./
 COPY entrypoint.sh /entrypoint.sh
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 

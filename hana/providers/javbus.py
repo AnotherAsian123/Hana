@@ -102,12 +102,28 @@ def parse_detail(html: str, page_url: str, base_url: str) -> dict:
             elif "/genre/" in href:
                 out["genres"].append({"name": name, "slug": slug})
 
-    # star block below the info column also carries names (and alt names)
+    # star block below the info column: names (sometimes "名前（旧名）")
+    # and avatar photos, keyed by the same /star/ slug
+    avatars: dict[str, str] = {}
+    for a in soup.select("#star-div a.avatar-box, a.avatar-box"):
+        img = a.find("img")
+        slug = _slug(a.get("href") or "")
+        if img is not None and slug:
+            src = img.get("src") or ""
+            if src and not re.search(r"nowprinting|noimage|printing", src, re.I):
+                avatars[slug] = urljoin(page_url or base_url, src)
+            if not any(s["slug"] == slug for s in out["stars"]):
+                name = clean_text(img.get("title") or a.get_text())
+                if name:
+                    out["stars"].append({"name": name, "slug": slug})
     if not out["stars"]:
         for a in soup.select("div.star-name a"):
             name = clean_text(a.get("title") or a.get_text())
             if name:
                 out["stars"].append({"name": name, "slug": _slug(a.get("href") or "")})
+    for st in out["stars"]:
+        if st["slug"] in avatars:
+            st["image"] = avatars[st["slug"]]
 
     for a in soup.select("#sample-waterfall a.sample-box"):
         href = a.get("href")
@@ -178,7 +194,9 @@ class JavBusProvider(Provider):
                                "_slug": g["slug"]})
         for s in d["stars"]:
             rec.people.append({"name": s["name"], "name_lang": "ja" if has_cjk(s["name"]) else "en",
-                               "role": "actor", "_slug": s["slug"]})
+                               "role": "actor", "_slug": s["slug"],
+                               **({"image": s["image"], "image_referer": self.base_url + "/"}
+                                  if s.get("image") else {})})
         if rec.director:
             rec.people.append({"name": rec.director, "role": "director",
                                "name_lang": "ja" if has_cjk(rec.director) else "en"})
@@ -188,6 +206,8 @@ class JavBusProvider(Provider):
             thumb = _thumb_from_cover(d["cover"])
             if thumb:
                 rec.images.append({"kind": "thumb", "url": thumb, **ref})
+        for url in d["samples"][:30]:
+            rec.images.append({"kind": "sample", "url": url, "referer": self.base_url + "/"})
         return self.ok(cid, rec, final_url, {"title": d["title"], "fields": f,
                                               "samples": d["samples"][:20]})
 

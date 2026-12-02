@@ -92,6 +92,89 @@ public static class ScraperClient
 
         /// <summary>Gets or sets the role (actor / director).</summary>
         [JsonPropertyName("role")] public string? Role { get; set; }
+
+        /// <summary>Gets or sets Hana's person id (same across all stage names).</summary>
+        [JsonPropertyName("person_id")] public string? PersonId { get; set; }
+
+        /// <summary>Gets or sets the stage name used on this release when it differs from the main name.</summary>
+        [JsonPropertyName("credited_as")] public string? CreditedAs { get; set; }
+
+        /// <summary>Gets or sets the default photo URL.</summary>
+        [JsonPropertyName("image_url")] public string? ImageUrl { get; set; }
+    }
+
+    /// <summary>An artwork option (<c>GET /v1/releases/{id}/candidates</c>).</summary>
+    public sealed class Candidate
+    {
+        /// <summary>Gets or sets the candidate id.</summary>
+        [JsonPropertyName("id")] public long Id { get; set; }
+
+        /// <summary>Gets or sets the kind (poster / fanart / sample).</summary>
+        [JsonPropertyName("kind")] public string? Kind { get; set; }
+
+        /// <summary>Gets or sets the source provider.</summary>
+        [JsonPropertyName("provider")] public string? Provider { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether this is a front-cover crop.</summary>
+        [JsonPropertyName("cropped")] public bool Cropped { get; set; }
+
+        /// <summary>Gets or sets the width.</summary>
+        [JsonPropertyName("width")] public int? Width { get; set; }
+
+        /// <summary>Gets or sets the height.</summary>
+        [JsonPropertyName("height")] public int? Height { get; set; }
+
+        /// <summary>Gets or sets the Hana URL serving this image.</summary>
+        [JsonPropertyName("url")] public string? Url { get; set; }
+    }
+
+    /// <summary>Envelope of the candidates endpoint.</summary>
+    public sealed class CandidatesResponse
+    {
+        /// <summary>Gets or sets the candidates.</summary>
+        [JsonPropertyName("candidates")] public List<Candidate> Candidates { get; set; } = new();
+    }
+
+    /// <summary>A person record (<c>GET /v1/people/{id}</c>).</summary>
+    public sealed class PersonRecord
+    {
+        /// <summary>Gets or sets the id.</summary>
+        [JsonPropertyName("person_id")] public string PersonId { get; set; } = string.Empty;
+
+        /// <summary>Gets or sets the main Japanese name.</summary>
+        [JsonPropertyName("name_ja")] public string? NameJa { get; set; }
+
+        /// <summary>Gets or sets the main romanized name.</summary>
+        [JsonPropertyName("name_en")] public string? NameEn { get; set; }
+
+        /// <summary>Gets or sets every other name the person is known by.</summary>
+        [JsonPropertyName("also_known_as")] public List<string> AlsoKnownAs { get; set; } = new();
+
+        /// <summary>Gets or sets the photo options.</summary>
+        [JsonPropertyName("images")] public List<PersonImage> Images { get; set; } = new();
+    }
+
+    /// <summary>A person photo option.</summary>
+    public sealed class PersonImage
+    {
+        /// <summary>Gets or sets the source (gfriends/..., theporndb, javbus).</summary>
+        [JsonPropertyName("source")] public string? Source { get; set; }
+
+        /// <summary>Gets or sets the Hana URL serving the photo.</summary>
+        [JsonPropertyName("proxy_url")] public string? ProxyUrl { get; set; }
+
+        /// <summary>Gets or sets the width, if known.</summary>
+        [JsonPropertyName("width")] public int? Width { get; set; }
+
+        /// <summary>Gets or sets the height, if known.</summary>
+        [JsonPropertyName("height")] public int? Height { get; set; }
+    }
+
+    /// <summary>Envelope of <c>GET /v1/people</c>.</summary>
+    public sealed class PeopleResponse
+    {
+        /// <summary>Gets or sets the matches.</summary>
+        [JsonPropertyName("results")] public List<PersonRecord> Results { get; set; } = new();
     }
 
     /// <summary>An image (poster / fanart).</summary>
@@ -176,6 +259,31 @@ public static class ScraperClient
     /// <summary>Fetch a release; with <paramref name="scrape"/> the server scrapes unknown ids first.</summary>
     public static Task<Release?> GetReleaseAsync(HttpClient http, string baseUrl, string id, bool scrape, CancellationToken cancellationToken) =>
         GetJsonAsync<Release>(http, $"{Root(baseUrl)}/v1/releases/{Uri.EscapeDataString(id)}{(scrape ? "?scrape=true" : string.Empty)}", cancellationToken);
+
+    /// <summary>All artwork options for a release.</summary>
+    public static async Task<List<Candidate>> GetCandidatesAsync(HttpClient http, string baseUrl, string id, CancellationToken cancellationToken)
+    {
+        var res = await GetJsonAsync<CandidatesResponse>(http, $"{Root(baseUrl)}/v1/releases/{Uri.EscapeDataString(id)}/candidates", cancellationToken).ConfigureAwait(false);
+        return res?.Candidates ?? new List<Candidate>();
+    }
+
+    /// <summary>Get a person by Hana id.</summary>
+    public static Task<PersonRecord?> GetPersonAsync(HttpClient http, string baseUrl, string personId, CancellationToken cancellationToken) =>
+        GetJsonAsync<PersonRecord>(http, $"{Root(baseUrl)}/v1/people/{Uri.EscapeDataString(personId)}", cancellationToken);
+
+    /// <summary>Find a person by any of their names (main name, alias or romanization).</summary>
+    public static async Task<PersonRecord?> FindPersonAsync(HttpClient http, string baseUrl, string name, CancellationToken cancellationToken)
+    {
+        var res = await GetJsonAsync<PeopleResponse>(http, $"{Root(baseUrl)}/v1/people?name={Uri.EscapeDataString(name)}", cancellationToken).ConfigureAwait(false);
+        return res?.Results.FirstOrDefault();
+    }
+
+    /// <summary>Search people.</summary>
+    public static async Task<List<PersonRecord>> SearchPeopleAsync(HttpClient http, string baseUrl, string query, CancellationToken cancellationToken)
+    {
+        var res = await GetJsonAsync<PeopleResponse>(http, $"{Root(baseUrl)}/v1/people?q={Uri.EscapeDataString(query)}", cancellationToken).ConfigureAwait(false);
+        return res?.Results ?? new List<PersonRecord>();
+    }
 
     /// <summary>Search stored releases.</summary>
     public static async Task<List<Release>> SearchAsync(HttpClient http, string baseUrl, string query, CancellationToken cancellationToken)

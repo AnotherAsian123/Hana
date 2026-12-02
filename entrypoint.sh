@@ -16,7 +16,7 @@ mkdir -p "$POSTERS" "$APPDATA"
 
 # First start: copy the default config + genre dictionary into appdata so
 # they can be edited from Unraid and survive image updates.
-for f in config.yaml genre_dict.json; do
+for f in config.yaml genre_dict.json people_aliases.yaml; do
     [ -f "$APPDATA/$f" ] || cp "/app/$f" "$APPDATA/$f"
 done
 export HANA_CONFIG="${HANA_CONFIG_OVERRIDE:-$APPDATA/config.yaml}"

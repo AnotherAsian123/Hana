@@ -62,6 +62,12 @@ providers:
   dmm_api_id: ""          # https://affiliate.dmm.com/api/ (free)
   dmm_affiliate_id: ""
 
+people:
+  enabled: true
+  gfriends: true               # actress portraits (github.com/gfriends/gfriends)
+  gfriends_refresh_days: 7
+  aliases_file: people_aliases.yaml   # your own name groupings, see README
+
 api:
   host: 0.0.0.0
   port: 8090

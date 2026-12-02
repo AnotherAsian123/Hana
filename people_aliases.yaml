@@ -1,0 +1,15 @@
+# Hana: your own actress name groupings.
+#
+# Each entry groups every name one person has worked under. `primary` becomes
+# her main (displayed) name and is never overridden by Hana's automatic
+# choice; `name_en` is the romanized name shown in Jellyfin.
+#
+# Hana already groups names automatically (credits like 本庄鈴（中谷凛）,
+# ThePornDB alias lists, romanization variants). Only add people here when it
+# gets one wrong, or to choose a different main name. Restart Hana after
+# editing, then refresh the affected titles in Jellyfin.
+#
+# - primary: 本庄鈴
+#   name_en: Suzu Honjo
+#   aliases: [中谷凛, Rin Nakatani]
+[]

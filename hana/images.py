@@ -105,48 +105,60 @@ class ImageStore:
             if not img.get("optional"):
                 log.info("image download failed %s: %s", url, exc)
             return None
-        if any(m in final.lower() for m in _PLACEHOLDER_MARKERS) or len(data) < 6000:
+        min_bytes = 1500 if img.get("min_size") else 6000
+        min_px = img.get("min_size") or 120
+        if any(m in final.lower() for m in _PLACEHOLDER_MARKERS) or len(data) < min_bytes:
             return None
         w, h, fmt = image_info(data)
-        if not w or not h or w < 120 or h < 120:
+        if not w or not h or w < min_px or h < min_px:
             return None
         return data, w, h, fmt or ""
 
     async def store(self, rec: RawRecord, *, force: bool = False) -> list[dict]:
+        """Download + measure every jacket/portrait candidate, record all of
+        them as choices (``image_candidates``), and write the default poster
+        and fanart files (unless they exist and ``force`` is False)."""
         rid = rec.canonical_id
         want_poster = "poster" in self.cfg.kinds and (force or not self._have(rid, "poster"))
         want_fanart = any(k in self.cfg.kinds for k in ("fanart", "banner")) and \
             (force or not self._have(rid, "fanart"))
-        if not (want_poster or want_fanart):
-            return self.db.get_images(rid)
 
         covers = [i for i in rec.images if i.get("kind") in ("cover", "banner", "fanart")]
         portraits = [i for i in rec.images if i.get("kind") == "poster"]
         thumbs = [i for i in rec.images if i.get("kind") == "thumb"]
+        samples = [i for i in rec.images if i.get("kind") == "sample"]
 
-        best_cover: Optional[tuple[bytes, int, int, str, dict]] = None
-        for img in covers:
+        seen_hashes: set[str] = set()
+        fetched_covers: list[tuple[bytes, int, int, str, dict]] = []
+        fetched_portraits: list[tuple[bytes, int, int, str, dict]] = []
+        for img in covers + portraits + thumbs:
             got = await self._get(img)
             if got is None:
                 continue
             data, w, h, fmt = got
-            if w < h:            # a portrait filed as a cover
-                portraits.append(img)
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in seen_hashes:       # same jacket on another host
                 continue
-            if best_cover is None or w * h > best_cover[1] * best_cover[2]:
-                best_cover = (data, w, h, fmt, img)
+            seen_hashes.add(digest)
+            if w >= h and img.get("kind") != "thumb":
+                fetched_covers.append((data, w, h, fmt, img))
+            else:
+                fetched_portraits.append((data, w, h, fmt, img))
+            self._register(rid, img, w, h, digest)
 
+        for i, img in enumerate(samples):
+            self.db.add_candidate(rid, "sample", img["url"], referer=img.get("referer"),
+                                  provider=img.get("_provider") or "", rank=200 + i)
+
+        best_cover = max(fetched_covers, key=lambda t: t[1] * t[2], default=None)
         if want_fanart and best_cover is not None:
             data, w, h, fmt, img = best_cover
             self._save(rid, "fanart", to_jpeg(data, fmt, self.cfg.jpeg_quality), img)
 
         if want_poster:
             poster: Optional[tuple[bytes, dict]] = None
-            best_native: Optional[tuple[bytes, int, int, str, dict]] = None
-            for img in portraits:
-                got = await self._get(img)
-                if got and got[2] >= got[1] and (best_native is None or got[2] > best_native[2]):
-                    best_native = (*got, img)
+            natives = [t for t in fetched_portraits if t[4].get("kind") != "thumb"]
+            best_native = max(natives, key=lambda t: t[2], default=None)
             cropped = None
             if self.cfg.crop_poster and best_cover is not None:
                 cropped = crop_front_cover(best_cover[0], self.cfg.jpeg_quality)
@@ -158,14 +170,92 @@ class ImageStore:
             elif best_native:
                 poster = (to_jpeg(best_native[0], best_native[3], self.cfg.jpeg_quality), best_native[4])
             else:
-                for img in thumbs:   # last resort: small provider thumbnail
-                    got = await self._get(img)
-                    if got:
-                        poster = (to_jpeg(got[0], got[3], self.cfg.jpeg_quality), img)
-                        break
+                small = [t for t in fetched_portraits if t[4].get("kind") == "thumb"]
+                if small:
+                    t = max(small, key=lambda t: t[2])
+                    poster = (to_jpeg(t[0], t[3], self.cfg.jpeg_quality), t[4])
             if poster:
                 self._save(rid, "poster", poster[0], poster[1])
         return self.db.get_images(rid)
+
+    def _register(self, rid: str, img: dict, w: int, h: int, digest: str) -> None:
+        """Record a measured image as poster and/or fanart choices."""
+        prov = img.get("_provider") or ""
+        ref = img.get("referer")
+        if w >= h and img.get("kind") != "thumb":
+            self.db.add_candidate(rid, "fanart", img["url"], referer=ref, provider=prov,
+                                  width=w, height=h, content_hash=digest, rank=10)
+            if self.cfg.crop_poster and w > h * 1.2:
+                fw = min(int(round(h * FRONT_RATIO)), w)
+                self.db.add_candidate(rid, "poster", img["url"], referer=ref, provider=prov,
+                                      crop=True, width=fw, height=h, rank=20)
+        else:
+            rank = 30 if img.get("kind") != "thumb" else 60
+            self.db.add_candidate(rid, "poster", img["url"], referer=ref, provider=prov,
+                                  width=w, height=h, content_hash=digest, rank=rank)
+
+    # ---- candidate access (Jellyfin "Edit images") ------------------------
+
+    def _cand_cache(self, cand_id: int) -> str:
+        d = os.path.join(self.cfg.dir, ".candidates")
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, f"{cand_id}.jpg")
+
+    async def candidate_bytes(self, cand: dict) -> Optional[bytes]:
+        """JPEG bytes for a candidate (downloaded through the VPN with the
+        provider's referer, front-cover cropped when needed, cached)."""
+        path = self._cand_cache(cand["cand_id"])
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                return fh.read()
+        got = await self._get({"url": cand["url"], "referer": cand.get("referer"),
+                               "_provider": cand.get("provider") or "images"})
+        if got is None:
+            return None
+        data, w, h, fmt = got
+        if cand.get("crop"):
+            data = crop_front_cover(data, self.cfg.jpeg_quality) or to_jpeg(data, fmt, self.cfg.jpeg_quality)
+        else:
+            data = to_jpeg(data, fmt, self.cfg.jpeg_quality)
+        cw, ch, _ = image_info(data)
+        if cw and ch and (cw, ch) != (cand.get("width"), cand.get("height")):
+            self.db.update_candidate_dims(cand["cand_id"], cw, ch)
+        tmp = path + ".part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+        return data
+
+    async def select(self, release_id: str, cand_id: int) -> Optional[list[dict]]:
+        """Make a candidate the release's default poster/fanart on disk."""
+        cand = self.db.get_candidate(cand_id)
+        if cand is None or cand["release_id"] != release_id:
+            return None
+        data = await self.candidate_bytes(cand)
+        if data is None:
+            return None
+        kind = "poster" if cand["kind"] == "poster" else "fanart"
+        self._save(release_id, kind, data, {"url": cand["url"], "_provider": cand.get("provider"),
+                                            "cropped": bool(cand.get("crop"))})
+        return self.db.get_images(release_id)
+
+    async def person_image_bytes(self, person_id: str, img: dict) -> Optional[bytes]:
+        d = os.path.join(self.cfg.dir, ".people")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, f"{person_id}-{hashlib.sha1(img['url'].encode()).hexdigest()[:16]}.jpg")
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                return fh.read()
+        got = await self._get({"url": img["url"], "referer": img.get("referer"),
+                               "_provider": "people", "min_size": 60})
+        if got is None:
+            return None
+        data = to_jpeg(got[0], got[3], self.cfg.jpeg_quality)
+        tmp = path + ".part"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+        return data
 
     def _save(self, rid: str, kind: str, data: bytes, src: dict) -> None:
         content_hash = hashlib.sha256(data).hexdigest()

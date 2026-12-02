@@ -164,11 +164,20 @@ public class HanaMetadataProvider(IHttpClientFactory clients, ILogger<HanaMetada
         {
             var isDirector = string.Equals(person.Role, "director", StringComparison.OrdinalIgnoreCase);
             haveDirector |= isDirector;
-            result.AddPerson(new PersonInfo
+            var personInfo = new PersonInfo
             {
                 Name = config.PreferEnglishNames ? FirstNonBlank(person.NameEn, person.Name)! : person.Name!,
-                Type = isDirector ? PersonKind.Director : PersonKind.Actor
-            });
+                Type = isDirector ? PersonKind.Director : PersonKind.Actor,
+                // shown under the name: the stage name this film credited
+                Role = string.IsNullOrWhiteSpace(person.CreditedAs) ? null : "as " + person.CreditedAs,
+                ImageUrl = person.ImageUrl
+            };
+            if (!string.IsNullOrWhiteSpace(person.PersonId))
+            {
+                personInfo.ProviderIds[ProviderKey] = person.PersonId;
+            }
+
+            result.AddPerson(personInfo);
         }
 
         if (!haveDirector && !string.IsNullOrWhiteSpace(release.Director))
