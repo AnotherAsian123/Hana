@@ -124,19 +124,29 @@ server, or if a site changes its layout: it shows the verdict
 (`success` / `geo_block` / `challenge` / `not_found`), the tier used and
 exactly what was parsed.
 
-### 4. Jellyfin plugin
+### 4. Jellyfin plugin (from Hana's plugin repository)
 
-Download `Hana-plugin.zip` from the latest GitHub Actions run (Actions →
-*Publish container* → Artifacts) or build it (`dotnet publish -c Release` in
-`jellyfin-plugin/Jellyfin.Plugin.Hana`, .NET 9 SDK). Then:
+Every change to the plugin is built by GitHub Actions, published as a release
+and added to a Jellyfin plugin repository, so Jellyfin updates it like any
+other plugin.
 
-```bash
-mkdir -p /mnt/user/appdata/jellyfin/plugins/Hana_0.2.0.0
-cp Jellyfin.Plugin.Hana.dll /mnt/user/appdata/jellyfin/plugins/Hana_0.2.0.0/
-```
+1. Dashboard → Plugins → **Repositories** → **+**
+   - Name: `Hana`
+   - URL: `https://raw.githubusercontent.com/AnotherAsian123/Hana/manifest/manifest.json`
+2. Plugins → **Catalog** (*Available* in some versions) → **Hana** → **Install**.
+3. Restart Jellyfin.
+4. Plugins → **Hana**: set the API URL (`http://<unraid-ip>:<port>`), keep
+   the timeout at 180 s, **Save**.
 
-Restart Jellyfin → Dashboard → Plugins → **Hana**: set the API URL
-(`http://<unraid-ip>:8090`), keep the timeout at 180 s, Save.
+Updates then appear in Jellyfin like any other plugin update (enable
+*Dashboard → Scheduled Tasks → Update Plugins* to install them automatically);
+restart Jellyfin to load a new version. Versions are numbered `0.2.<build>.0`.
+
+If you installed the DLL by hand before, delete that folder first (e.g.
+`plugins/Hana_0.2.0.0`) and restart Jellyfin, then install from the catalog —
+two copies of the same plugin conflict.
+
+Requires Jellyfin **10.11**.
 
 ### 5. Replace MetaTube
 

@@ -1,0 +1,94 @@
+name: Plugin release
+
+# Builds the Jellyfin plugin, publishes it as a GitHub Release and updates the
+# Jellyfin plugin repository manifest on the `manifest` branch:
+#   https://raw.githubusercontent.com/AnotherAsian123/Hana/manifest/manifest.json
+# Add that URL once in Jellyfin (Dashboard -> Plugins -> Repositories) and new
+# versions appear as normal plugin updates.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "jellyfin-plugin/**"
+      - "scripts/update_manifest.py"
+      - ".github/workflows/plugin-release.yml"
+  pull_request:
+    paths:
+      - "jellyfin-plugin/**"
+  workflow_dispatch:
+
+concurrency:
+  group: plugin-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  TARGET_ABI: "10.11.0.0"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Version
+        id: v
+        # 4-part, always increasing: 0.2.<run number>.0
+        run: echo "version=0.2.${{ github.run_number }}.0" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        working-directory: jellyfin-plugin/Jellyfin.Plugin.Hana
+        run: |
+          v=${{ steps.v.outputs.version }}
+          dotnet publish -c Release -o ../out \
+            -p:Version=$v -p:AssemblyVersion=$v -p:FileVersion=$v
+
+      - name: Package
+        id: pkg
+        run: |
+          v=${{ steps.v.outputs.version }}
+          zip -j "hana_${v}.zip" jellyfin-plugin/out/Jellyfin.Plugin.Hana.dll
+          echo "zip=hana_${v}.zip" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hana-plugin-${{ steps.v.outputs.version }}
+          path: ${{ steps.pkg.outputs.zip }}
+
+      - name: GitHub release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=${{ steps.v.outputs.version }}
+          git log -1 --format='%s%n%n%b' > notes.txt
+          gh release create "plugin-v${v}" "${{ steps.pkg.outputs.zip }}" \
+            --title "Hana plugin ${v}" --notes-file notes.txt --target "${GITHUB_SHA}"
+
+      - name: Update repository manifest
+        if: github.event_name != 'pull_request'
+        run: |
+          v=${{ steps.v.outputs.version }}
+          zip="$PWD/${{ steps.pkg.outputs.zip }}"
+          script="$PWD/scripts/update_manifest.py"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/plugin-v${v}/hana_${v}.zip"
+          changelog="$(git log -1 --format=%s)"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git clone --branch manifest --depth 1 \
+            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" mf \
+            || { git init -b manifest mf && git -C mf remote add origin \
+                 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git"; }
+          cd mf
+          python3 "$script" manifest.json --version "$v" --url "$url" --zip "$zip" \
+            --target-abi "$TARGET_ABI" --changelog "$changelog"
+          git add manifest.json
+          git commit -m "Hana plugin ${v}"
+          git push origin manifest
