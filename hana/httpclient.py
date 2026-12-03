@@ -63,7 +63,8 @@ class HttpClient:
     def _client(self, provider: str) -> httpx.AsyncClient:
         if provider not in self._clients:
             self._clients[provider] = httpx.AsyncClient(
-                proxy=self.cfg.proxy or None,
+                proxy=(self.cfg.provider_proxies.get(provider, self.cfg.proxy)
+                       if self.cfg.provider_proxies else self.cfg.proxy) or None,
                 headers={
                     "User-Agent": self.cfg.user_agent,
                     "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",

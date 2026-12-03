@@ -1,7 +1,7 @@
 # Hana — JAV metadata for Jellyfin
 
-Hana collects metadata for JAV releases from **FANZA, JavBus, ThePornDB and
-JavFree**, translates everything to English with **your own LocalAI model**,
+Hana collects metadata for JAV releases from **FANZA, JavBus, JavDB,
+ThePornDB and JavFree**, translates everything to English with **your own LocalAI model**,
 caches high-quality **posters and fanart** on disk, and serves it all to
 Jellyfin through a thin plugin. It replaces MetaTube.
 
@@ -19,7 +19,7 @@ uncensored, Chinese-subbed) linked to one record.
  file name  ──►  id parser ─────────────►  SSNI-672  + suffixes [LTX, 4K]
  "hhd800.com@SSNI-672-LTX-4K.mp4"                        │
                                                          ▼
- providers (parallel, through the VPN)   fanza · javbus · theporndb · javfree
+ providers (parallel, through the VPN)   fanza · javbus · javdb · theporndb · javfree
         tier ladder: HTTP → backoff → headless Chromium; geo-blocks detected
                                                          ▼
  merge     first non-empty field by priority, lists unioned, provenance kept
@@ -179,7 +179,8 @@ start; edit them there and restart. Environment variables override the file:
 | `HANA_LLM_TIMEOUT` | `120` | seconds per LLM call |
 | `HANA_LLM_THINKING` | `0` | `1` lets reasoning models (Gemma 4) think before answering; `0` asks them not to (faster). Cut-off replies are retried with `llm_reasoning_budget` extra tokens either way |
 | `HANA_TRANSLATE` | `1` | `0` disables LLM translation (dictionary/provider English still used) |
-| `HANA_PROVIDERS` | `fanza,javbus,theporndb,javfree` | enabled providers, priority order |
+| `HANA_PROVIDERS` | `fanza,javbus,javdb,theporndb,javfree` | enabled providers, priority order |
+| `HANA_PROXY_<PROVIDER>` | – | per-provider proxy override, e.g. `HANA_PROXY_JAVDB` |
 | `HANA_TPDB_TOKEN` | – | ThePornDB API token |
 | `HANA_DMM_API_ID` / `HANA_DMM_AFFILIATE_ID` | – | official FANZA API |
 | `HANA_PROXY` | – | only for bridge-network mode (Gluetun HTTP proxy) |
@@ -196,6 +197,15 @@ to pin them. Genres in `translate.genre_blocklist` (storefront noise like
 is stored with `pending: true` and re-translated automatically every
 `backfill_interval` minutes (or `POST /v1/releases/{id}/retranslate`,
 `python -m hana retranslate`).
+
+**JavDB.** Community-maintained credits: it names the performer on
+"amateur"-style labels (GESY, SIRO, 300MIUM…) where FANZA and JavBus credit
+nobody, supplies English tags and scene shots, and its actor pages list every
+other stage name an actress has used (fed into the people grouping). JavDB
+refuses some countries (reported as `geo_block` in `/v1/debug/javdb/{id}`);
+if your VPN exit is one of them, send just JavDB through another proxy, e.g. a
+second Gluetun in a different country: env `HANA_PROXY_JAVDB=http://<ip>:<port>`
+or `net.provider_proxies: {javdb: ...}` in config.yaml.
 
 **Artwork.** All jacket candidates are measured and the largest wins. The
 poster is the front-cover half of that jacket (≈379×538 from an 800×538

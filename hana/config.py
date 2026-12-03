@@ -55,6 +55,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
 class NetConfig:
     # "" = connect directly (correct when sharing Gluetun's network namespace)
     proxy: str = ""
+    # per-provider override, e.g. {"javdb": "http://192.168.1.3:8889"} to send
+    # one site through a second Gluetun in another country ("" = direct)
+    provider_proxies: dict = field(default_factory=dict)
     timeout: float = 30.0
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -142,7 +145,7 @@ class StorageConfig:
 @dataclass
 class ProvidersConfig:
     # order = merge priority (first non-empty scalar wins, lists are unioned)
-    enabled: list[str] = field(default_factory=lambda: ["fanza", "javbus", "theporndb", "javfree"])
+    enabled: list[str] = field(default_factory=lambda: ["fanza", "javbus", "javdb", "theporndb", "javfree"])
     use_browser: bool = True
     # ThePornDB API token (free account -> https://theporndb.net/user/api-tokens)
     tpdb_token: str = ""
@@ -189,6 +192,10 @@ def _apply_env(cfg: Config) -> Config:
     if proxy is not None:
         n.proxy = proxy.strip()
     n.user_agent = _env("HANA_UA", n.user_agent) or n.user_agent
+    # HANA_PROXY_<PROVIDER>=http://... (e.g. HANA_PROXY_JAVDB)
+    for key, value in os.environ.items():
+        if key.startswith("HANA_PROXY_") and len(key) > len("HANA_PROXY_"):
+            n.provider_proxies[key[len("HANA_PROXY_"):].lower()] = value.strip()
     if _env("HANA_TIMEOUT"):
         n.timeout = float(_env("HANA_TIMEOUT") or n.timeout)
 

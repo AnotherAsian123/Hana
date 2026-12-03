@@ -331,6 +331,120 @@ class TestJavFree(unittest.TestCase):
         self.assertEqual(r.record.release_date, "2023-04-05")
 
 
+JAVDB_SEARCH = """<html><body><div class="movie-list h cols-4 vcols-8">
+<div class="item"><a href="/v/nKqxra" class="box" title="Yちゃん"><div class="cover"><img src="https://c0.jdbstatic.com/covers/nk/nKqxra.jpg"></div>
+<div class="video-title"><strong>GESY-079</strong> Yちゃん</div></a></div>
+<div class="item"><a href="/v/mePNv" class="box" title="x"><div class="video-title"><strong>GESD-079</strong> ご近所</div></a></div>
+</div></body></html>"""
+
+JAVDB_DETAIL = """<html><body><div class="modal is-active">Are you at least 18 years old?</div>
+<h2 class="title is-4"> <strong>GESY-079 </strong> <strong class="current-title">Yちゃん </strong> </h2>
+<div class="column-video-cover"><a data-fancybox="gallery" href="https://c0.jdbstatic.com/covers/nk/nKqxra.jpg">
+<img class="video-cover" width="600" height="404" src="https://c0.jdbstatic.com/covers/nk/nKqxra.jpg"></a></div>
+<nav class="panel movie-panel-info">
+<div class="panel-block first-block"> <strong>ID:</strong> &nbsp;<span class="value"><a href="/video_codes/GESY">GESY</a>-079</span> </div>
+<div class="panel-block"> <strong>Released Date:</strong> &nbsp;<span class="value">2025-08-15</span> </div>
+<div class="panel-block"> <strong>Duration:</strong> &nbsp;<span class="value">61 minute(s)</span> </div>
+<div class="panel-block"> <strong>Maker:</strong> &nbsp;<span class="value"><a href="/makers/V713?f=download">ゲスヤミ</a></span> </div>
+<div class="panel-block"> <strong>Rating:</strong> &nbsp;<span class="value">4.11, by 73 users</span> </div>
+<div class="panel-block"> <strong>Tags:</strong> &nbsp;<span class="value"><a href="/tags?c5=72">Blow</a>,&nbsp;<a href="/tags?c7=330">Amateur</a>,&nbsp;<a href="/tags?c5=18">Creampie</a></span> </div>
+<div class="panel-block"> <strong>Actor(s):</strong> &nbsp;<span class="value"> <a class="actor-female" href="/actors/M0xA">天馬ゆい</a> <a class="actor-male" href="/actors/zz">男優</a> </span> </div>
+</nav>
+<div class="tile-images preview-images">
+<a class="tile-item" href="https://c0.jdbstatic.com/samples/nk/nKqxra_l_0.jpg" data-fancybox="gallery"><img src="https://c0.jdbstatic.com/samples/nk/nKqxra_s_0.jpg"></a>
+<a class="tile-item" href="https://c0.jdbstatic.com/samples/nk/nKqxra_l_1.jpg" data-fancybox="gallery"><img src="https://c0.jdbstatic.com/samples/nk/nKqxra_s_1.jpg"></a>
+</div></body></html>"""
+
+JAVDB_ACTOR = """<html><body><div class="columns is-desktop section-columns"> <div class="column actor-avatar"> <div class="image">
+<span class="avatar" style="background-image: url(https://c0.jdbstatic.com/avatars/m0/M0xA.jpg)"></span> </div> </div>
+<div class="column section-title"> <h2 class="title is-4 has-text-justified"> <span class="actor-section-name">天馬唯, 天馬ゆい</span> <br>
+<span class="section-meta">上川星空, 上山美琴, 戸田あおい, 桜城ちひろ, 登坂まおみ, 笹川そら</span> <br>
+<span class="section-meta">1350 movie(s)</span> </h2> </div> </div></body></html>"""
+
+
+class TestJavDB(unittest.TestCase):
+    def _provider(self):
+        from hana.providers.javdb import JavDBProvider
+        return JavDBProvider(fetcher=mock.Mock())
+
+    def test_search_picks_exact_id(self):
+        url = self._provider().extract_detail_link(normalize("GESY-079"), JAVDB_SEARCH,
+                                                   "https://javdb.com/search?q=GESY-079")
+        self.assertEqual(url, "https://javdb.com/v/nKqxra?locale=en")
+
+    def test_detail(self):
+        r = self._provider().parse(normalize("GESY-079 Y.mp4"), JAVDB_DETAIL.encode(),
+                                   "https://javdb.com/v/nKqxra")
+        rec = r.record
+        self.assertEqual(rec.title_original, "Yちゃん")
+        self.assertEqual((rec.release_date, rec.runtime, rec.studio_original), ("2025-08-15", "61", "ゲスヤミ"))
+        self.assertEqual([g["en"] for g in rec.genres], ["Blow", "Amateur", "Creampie"])
+        self.assertEqual([p["name"] for p in rec.people], ["天馬ゆい"])        # male actor skipped
+        self.assertEqual(rec.people[0]["javdb_actor"], "https://javdb.com/actors/M0xA")
+        kinds = [i["kind"] for i in rec.images]
+        self.assertEqual(kinds, ["cover", "sample", "sample"])
+
+    def test_wrong_id_rejected(self):
+        self.assertIsNone(self._provider().parse(normalize("GESY-080"), JAVDB_DETAIL.encode(), "u"))
+
+    def test_actor_page_aliases_and_photo(self):
+        from hana.providers.javdb import parse_actor
+        info = parse_actor(JAVDB_ACTOR)
+        self.assertEqual(info["names"][:2], ["天馬唯", "天馬ゆい"])
+        self.assertIn("戸田あおい", info["names"])
+        self.assertNotIn("1350 movie(s)", info["names"])
+        self.assertEqual(info["photo"], "https://c0.jdbstatic.com/avatars/m0/M0xA.jpg")
+
+    def test_fetch_attaches_aliases(self):
+        p = self._provider()
+        pages = {"search": JAVDB_SEARCH, "/v/": JAVDB_DETAIL, "/actors/": JAVDB_ACTOR}
+
+        async def get_page(provider, url, **kw):
+            body = next(v for k, v in pages.items() if k in url)
+            return Verdict.SUCCESS, body.encode(), url, 1
+
+        async def fetch(provider, url, *, parse, canonical_id, **kw):
+            return parse(JAVDB_DETAIL.encode(), url)
+        p.fetcher = mock.Mock(get_page=get_page, fetch=fetch)
+        r = run(p.fetch(normalize("GESY-079")))
+        actress = r.record.people[0]
+        self.assertIn("天馬唯", actress["aliases"])
+        self.assertIn("笹川そら", actress["aliases"])
+        self.assertEqual(actress["image"], "https://c0.jdbstatic.com/avatars/m0/M0xA.jpg")
+
+    def test_gesy_079_gets_its_actress_end_to_end(self):
+        """FANZA/JavBus credit nobody on GESY titles; JavDB supplies 天馬ゆい
+        with her other stage names grouped under one person."""
+        from hana.scraper import Scraper
+        cfg = tmp_config()
+        cfg.providers.enabled = []
+        s = Scraper(cfg)
+        s.translator._client = httpx.AsyncClient(base_url=cfg.translate.llm_base_url,
+                                                 transport=mock_localai({"天馬ゆい": "Yui Tenma", "Yちゃん": "Y-chan"}))
+        s.images.fetcher = mock.Mock(http=FakeHttp({}))
+
+        class Official:      # FANZA-style record: title but no actress
+            name = "fanza"
+
+            async def fetch(self, cid):
+                return _ok("fanza", cid.value, title_original="Yちゃん", title_lang="ja")
+
+        class JavDBStub:
+            name = "javdb"
+
+            async def fetch(self, cid):
+                return _ok("javdb", cid.value, title_original="Yちゃん", title_lang="ja",
+                           people=[{"name": "天馬ゆい", "role": "actor",
+                                    "aliases": ["天馬唯", "上川星空", "戸田あおい"]}])
+        s._providers = [Official(), JavDBStub()]
+        run(s.scrape("GESY-079 Y.mp4"))
+        cast = s.db.release_people("GESY-079")
+        self.assertEqual([(c["name_ja"], c["name_en"]) for c in cast], [("天馬ゆい", "Yui Tenma")])
+        p = s.db.get_person(cast[0]["person_id"])
+        self.assertTrue({"天馬唯", "上川星空", "戸田あおい"} <= {a["name"] for a in p["aliases"]})
+        run(s.close())
+
+
 # ---------------------------------------------------------------------------
 # merge
 # ---------------------------------------------------------------------------

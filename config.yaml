@@ -8,6 +8,9 @@ net:
   # http://gluetun:8888) if you run Hana on a normal bridge network and use
   # Gluetun's HTTP proxy instead.
   proxy: ""
+  # send one provider through a different proxy, e.g. a second Gluetun in
+  # another country:  provider_proxies: {javdb: "http://192.168.1.3:8889"}
+  provider_proxies: {}
   timeout: 30
   min_interval: 1.5        # per-site spacing between requests (seconds)
   jitter: 0.5
@@ -56,7 +59,7 @@ storage:
 
 providers:
   # order = merge priority (first non-empty field wins; lists are unioned)
-  enabled: [fanza, javbus, theporndb, javfree]
+  enabled: [fanza, javbus, javdb, theporndb, javfree]
   use_browser: true
   tpdb_token: ""          # https://theporndb.net/user/api-tokens (free)
   dmm_api_id: ""          # https://affiliate.dmm.com/api/ (free)
