@@ -395,7 +395,8 @@ class PeopleService:
 
     def _merge_into(self, keep: dict, other: dict) -> None:
         for a in other.get("aliases") or []:
-            self._add_alias(keep, a["name"], a.get("lang", "ja"), a.get("source", "merge"), a.get("en"))
+            self._add_alias(keep, a["name"], a.get("lang", "ja"), a.get("source", "merge"), a.get("en"),
+                            a.get("en_llm"))
         self._add_images(keep, other.get("images") or [])
         keep["tpdb_id"] = keep.get("tpdb_id") or other.get("tpdb_id")
         if other.get("locked") and not keep.get("locked"):
@@ -504,6 +505,21 @@ class PeopleService:
             if progress is not None:
                 progress["done"] += 1
         return len(ids)
+
+    async def romanize_missing(self, limit: int = 200) -> int:
+        """Retry romanization for people still shown in Japanese (LocalAI was
+        down or replied with something unusable when they were scraped)."""
+        n = 0
+        for pid in self.db.people_without_english(limit):
+            person = self.db.get_person(pid)
+            if person is None:
+                continue
+            await self._romanize(person)
+            await self._choose_primary(person)
+            if person.get("name_en") and not has_cjk(person["name_en"]):
+                self.db.save_person(person, self._keys_of(person))
+                n += 1
+        return n
 
     async def enrich(self, person_id: str, *, actor: bool = True, force: bool = False) -> Optional[dict]:
         person = self.db.get_person(person_id)
@@ -680,8 +696,14 @@ class PeopleService:
             en = [a for a in person.get("aliases") or [] if a.get("lang") == "en"]
             person["name_ja"] = None
             person["name_en"] = person.get("tpdb_name") or (en[0]["name"] if en else person.get("name_en"))
-        if not person.get("name_en"):
-            en = [a["name"] for a in person.get("aliases") or [] if a.get("lang") == "en"]
+        if not person.get("name_en") or has_cjk(person.get("name_en")):
+            # main name not romanized (yet): any other English form beats
+            # showing Japanese — a latin alias, else another stage name's
+            # romanization; the next enrichment pass upgrades it
+            al = person.get("aliases") or []
+            en = [a["name"] for a in al if a.get("lang") == "en" and not has_cjk(a["name"])]
+            en += [a.get("en") or a.get("en_llm") for a in al if a.get("lang") == "ja"
+                   and (a.get("en") or a.get("en_llm"))]
             person["name_en"] = en[0] if en else None
 
     # ---- user actions ---------------------------------------------------

@@ -89,6 +89,32 @@ def _clean_output(s: str) -> str:
     return s
 
 
+_CJK_ANY = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]+")
+_NAME_OK = re.compile(r"^[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F.'\- ]{0,40}$")
+
+
+def clean_name_reply(s: str) -> Optional[str]:
+    """Pull a romanized name out of a chatty model reply.
+
+    Models often echo the original: ``Shizuha Takimoto (瀧本雫葉)``,
+    ``瀧本雫葉 -> Shizuha Takimoto``, ``Romanized name: Shizuha Takimoto``.
+    Returns ``None`` unless a plausible 1-4 word latin name remains."""
+    s = _clean_output(s or "")
+    if not s:
+        return None
+    s = s.splitlines()[0].strip()
+    if "->" in s or "→" in s or "=>" in s:
+        s = re.split(r"->|→|=>", s)[-1]
+    s = re.sub(r"[(（\[［【][^)）\]］】]*[)）\]］】]", " ", s)       # bracketed echoes
+    s = re.sub(r"^(?:romanized|romaji|english|name|answer)(?:\s+name)?\s*[:：]\s*", "", s.strip(),
+               flags=re.I)
+    s = _CJK_ANY.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip(" \t.,;:-–—\"'“”「」*_`")
+    if not s or not _NAME_OK.match(s) or len(s.split()) > 4:
+        return None
+    return " ".join(w[:1].upper() + w[1:] if w.islower() else w for w in s.split())
+
+
 def _extract_json(s: str) -> Optional[Any]:
     s = _clean_output(s)
     for opener, closer in (("{", "}"), ("[", "]")):
@@ -284,7 +310,8 @@ class Translator:
                     if reasoning or "<think" in content.lower():
                         self._reasoning_seen = True
                     self.last_reply = {"finish_reason": finish, "max_tokens": payload["max_tokens"],
-                                       "content_chars": len(content), "reasoning_chars": len(reasoning)}
+                                       "content_chars": len(content), "reasoning_chars": len(reasoning),
+                                       "content": content[:300]}
                     cleaned = _clean_output(content)
                     if not cleaned and finish == "length" and not escalated:
                         # cut off while still reasoning: retry with headroom
@@ -396,9 +423,13 @@ class Translator:
         body = text if not hint else f"{text}\n(reading: {hint})"
         limit = {"title": 160, "name": 32, "studio": 48, "genre_single": 24}.get(kind)
         out = await self._chat(instructions, body, max_tokens=limit)
-        if out and has_cjk(out):
+        if kind == "name":
+            out = clean_name_reply(out or "")
+        if not out or has_cjk(out):
             out = await self._chat(instructions + " The answer MUST be written in English "
                                    "(Latin letters) only.", body, max_tokens=limit)
+            if kind == "name":
+                out = clean_name_reply(out or "")
         if not out or has_cjk(out):
             return None
         if kind != "overview":

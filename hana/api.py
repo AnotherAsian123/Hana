@@ -9,6 +9,7 @@
   POST /v1/scan                         {"dir": "/library", "force": false} background batch
   POST /v1/releases/{id}/retranslate    re-run translation from stored data
   GET  /v1/translate/health             LocalAI reachability, model, sample translation
+  GET  /v1/translate/name?text=         romanize one name, with the model's raw reply
   GET  /v1/debug/{provider}/{id}        run one provider, return its parsed record
   GET  /v1/stats                        anti-bot tier counters, translation stats, jobs
   GET  /images/{filename}               poster / fanart files
@@ -48,6 +49,9 @@ async def _backfill_loop(scraper: Scraper, minutes: int) -> None:
             n = await scraper.backfill_pending()
             if n:
                 log.info("translation backfill: %d releases updated", n)
+            n = await scraper.people.romanize_missing() if scraper.people else 0
+            if n:
+                log.info("translation backfill: %d people romanized", n)
         except Exception as exc:  # pragma: no cover
             log.warning("translation backfill failed: %s", exc)
 
@@ -345,6 +349,7 @@ async def merge_people(req: MergeRequest, request: Request) -> dict:
 class MaintenanceRequest(BaseModel):
     retranslate: bool = False       # re-apply translation + genre renames to all releases
     refresh_people: bool = False    # redo every photo/alias lookup for all people
+    romanize_names: bool = False    # retry English names for people still shown in Japanese
 
 
 @app.post("/v1/maintenance")
@@ -368,6 +373,15 @@ async def maintenance(req: MaintenanceRequest, background: BackgroundTasks) -> d
             pjob["running"] = False
         background.add_task(run_pp)
         started.append("refresh_people")
+    if req.romanize_names and s.people is not None:
+        njob = _state["jobs"]["romanize_names"] = {"running": True}
+
+        async def run_rn():
+            njob["romanized"] = await s.people.romanize_missing(limit=100000)
+            njob["still_japanese"] = len(s.db.people_without_english(100000))
+            njob["running"] = False
+        background.add_task(run_rn)
+        started.append("romanize_names")
     return {"started": started}
 
 
@@ -444,6 +458,14 @@ async def scan(req: ScanRequest, background: BackgroundTasks) -> dict:
 @app.get("/v1/translate/health")
 async def translate_health() -> dict:
     return await _scraper().translator.health()
+
+
+@app.get("/v1/translate/name")
+async def translate_name(text: str = Query(..., min_length=1)) -> dict:
+    """Romanize one name and show the model's raw reply (diagnostics)."""
+    tr = _scraper().translator
+    out = await tr.translate(text, "ja", "name")
+    return {"input": text, "romanized": out, "last_reply": tr.last_reply}
 
 
 @app.get("/v1/debug/{provider}/{release_id}")

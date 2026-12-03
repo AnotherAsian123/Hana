@@ -679,6 +679,19 @@ class TestTranslator(unittest.TestCase):
         self.assertIsNone(run(t.translate("失敗")))   # model kept answering in Japanese
         self.assertEqual(run(t.translate("Already English")), "Already English")
 
+    def test_name_reply_with_echo_is_cleaned(self):
+        """Gemma tends to echo the original: "Shizuha Takimoto (瀧本雫葉)" used
+        to be rejected as Japanese, leaving the actress unromanized."""
+        t = make_translator(self.cfg, self.db, mock_localai({
+            "瀧本雫葉": "Shizuha Takimoto (瀧本雫葉)", "天馬ゆい": "天馬ゆい -> Yui Tenma",
+            "楓ふうあ": "Romanized name: fua kaede"}))
+        self.assertEqual(run(t.translate("瀧本雫葉", "ja", "name")), "Shizuha Takimoto")
+        self.assertEqual(run(t.translate("天馬ゆい", "ja", "name")), "Yui Tenma")
+        self.assertEqual(run(t.translate("楓ふうあ", "ja", "name")), "Fua Kaede")
+        from hana.translate import clean_name_reply
+        self.assertIsNone(clean_name_reply("瀧本雫葉"))
+        self.assertIsNone(clean_name_reply("Sure! The romanized name of this actress is X, a star"))
+
     def test_llm_down_returns_none(self):
         def boom(request):
             raise httpx.ConnectError("down")
@@ -926,6 +939,24 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(split_aliases("A (B、C)"), ("A", ["B", "C"]))
         self.assertEqual(name_key("Honjo Suzu"), name_key("Suzu Honjou"))
         self.assertEqual(name_key("本庄 鈴"), name_key("本庄鈴"))
+
+    def test_unromanized_person_is_retried(self):
+        """LocalAI unusable at scrape time -> name stays Japanese; the
+        backfill sweep romanizes it once the model answers."""
+        s = self._scraper(answers={"新作": "New Work", "瀧本雫葉": "瀧本雫葉"})
+        s._providers = [self._provider({"ABC-001": [
+            {"name": "瀧本雫葉", "role": "actor", "_provider": "javdb"}]})]
+        run(s.scrape("ABC-001"))
+        pid = s.db.release_people("ABC-001")[0]["person_id"]
+        self.assertIsNone(s.db.get_person(pid)["name_en"])
+        self.assertEqual(s.db.people_without_english(), [pid])
+        s.translator._client = httpx.AsyncClient(
+            base_url=s.cfg.translate.llm_base_url,
+            transport=mock_localai({"瀧本雫葉": "Shizuha Takimoto"}))
+        self.assertEqual(run(s.people.romanize_missing()), 1)
+        self.assertEqual(s.db.get_person(pid)["name_en"], "Shizuha Takimoto")
+        self.assertEqual(s.db.people_without_english(), [])
+        run(s.close())
 
     def test_start_085_two_credits_one_person(self):
         """JavBus credits 本庄鈴（中谷凛）, ThePornDB credits Suzu Honjo:

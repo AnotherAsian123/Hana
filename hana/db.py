@@ -536,6 +536,12 @@ class Database:
     def all_release_ids(self) -> list[str]:
         return [r["id"] for r in self._conn().execute("SELECT id FROM releases ORDER BY id")]
 
+    def people_without_english(self, limit: int = 200) -> list[str]:
+        from .models import has_cjk
+        rows = self._conn().execute("SELECT person_id, name_en FROM people").fetchall()
+        out = [r["person_id"] for r in rows if not r["name_en"] or has_cjk(r["name_en"])]
+        return out[:limit]
+
     def all_person_ids(self) -> list[str]:
         return [r["person_id"] for r in self._conn().execute("SELECT person_id FROM people")]
 
