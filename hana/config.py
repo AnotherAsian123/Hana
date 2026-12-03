@@ -167,6 +167,14 @@ class PeopleConfig:
     gfriends_refresh_days: int = 7
     # your own groupings / main names (YAML list, see README)
     aliases_file: str = "people_aliases.yaml"
+    # offer the jacket of every solo-actress release in your library as a
+    # photo choice for her (front cover = professional portrait)
+    library_covers: bool = True
+    library_covers_max: int = 40
+    # StashDB (stashdb.org, community performer database: several photos +
+    # aliases per performer). Needs your own account's API key.
+    stashdb_api_key: str = ""
+    stashdb_url: str = "https://stashdb.org/graphql"
 
 
 @dataclass
@@ -228,6 +236,9 @@ def _apply_env(cfg: Config) -> Config:
     p.dmm_affiliate_id = _env("HANA_DMM_AFFILIATE_ID", p.dmm_affiliate_id) or p.dmm_affiliate_id
     if _env("HANA_USE_BROWSER") is not None:
         p.use_browser = _env_bool("HANA_USE_BROWSER", p.use_browser)
+
+    pe = cfg.people
+    pe.stashdb_api_key = _env("HANA_STASHDB_API_KEY", pe.stashdb_api_key) or pe.stashdb_api_key
 
     a = cfg.api
     a.host = _env("HANA_API_HOST", a.host) or a.host

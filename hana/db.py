@@ -519,6 +519,26 @@ class Database:
                FROM release_people rp LEFT JOIN releases r ON r.id = rp.release_id
                WHERE rp.person_id = ? ORDER BY r.release_date""", (person_id,))]
 
+    def solo_posters(self, person_id: str, limit: int = 40) -> list[dict[str, Any]]:
+        """Default posters of releases where this person is the *only*
+        credited actress: the jacket front is a professional photo of her."""
+        c = self._conn()
+        return [dict(r) for r in c.execute(
+            """SELECT rp.release_id, i.path, i.width, i.height, r.release_date
+               FROM release_people rp
+               JOIN images i ON i.id = rp.release_id AND i.kind = 'poster'
+               LEFT JOIN releases r ON r.id = rp.release_id
+               WHERE rp.person_id = ? AND rp.role = 'actor'
+                 AND (SELECT COUNT(*) FROM release_people x
+                      WHERE x.release_id = rp.release_id AND x.role = 'actor') = 1
+               ORDER BY r.release_date DESC LIMIT ?""", (person_id, limit))]
+
+    def all_release_ids(self) -> list[str]:
+        return [r["id"] for r in self._conn().execute("SELECT id FROM releases ORDER BY id")]
+
+    def all_person_ids(self) -> list[str]:
+        return [r["person_id"] for r in self._conn().execute("SELECT person_id FROM people")]
+
     def search_people(self, text: str, limit: int = 20) -> list[str]:
         like = f"%{text}%"
         c = self._conn()

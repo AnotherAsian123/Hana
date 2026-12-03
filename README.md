@@ -247,8 +247,20 @@ human and shows her best-known name everywhere:
 - a film that credited her under another name shows **"as 中谷凛"** under her
   main name in the cast list, and her person page lists *Also known as*.
 
-Photos: several per actress from [gfriends](https://github.com/gfriends/gfriends)
-(~100k JAV portraits), ThePornDB and JavBus, all offered in the person's
+Photos, all offered in the person's **Edit images** (best sources first):
+
+- [gfriends](https://github.com/gfriends/gfriends): ~100k JAV portraits,
+  looked up under *every* stage name she has used;
+- [StashDB](https://stashdb.org) (optional, `HANA_STASHDB_API_KEY`):
+  community performer database, several photos + aliases per performer;
+- ThePornDB performer photos/posters (with a token);
+- JavDB and JavBus avatars;
+- **your own library**: the front cover of every film where she is the only
+  credited actress (professional portraits, full resolution, no extra
+  downloads) — `people.library_covers`.
+
+After adding a key/token, `POST /v1/maintenance {"refresh_people": true}`
+re-runs the lookups for everyone. Photo choices also appear in the person's
 **Edit images**. In Jellyfin, tick **Hana** wherever your version lists the
 metadata downloaders / image fetchers for **People** (Dashboard → Libraries,
 or the server-wide Metadata settings), and move it to the top.
@@ -285,7 +297,8 @@ Fix a grouping or pick a different main name in `people_aliases.yaml`
 | GET | `/v1/people/{pid}` | person: main names, aliases, photos, releases |
 | POST | `/v1/people/{pid}/primary` | pin the main name |
 | POST | `/v1/people/merge` | group people manually |
-| POST | `/v1/people/{pid}/refresh` | redo ThePornDB / gfriends lookups |
+| POST | `/v1/people/{pid}/refresh` | redo photo / alias lookups for one person |
+| POST | `/v1/maintenance` | `{"retranslate": true}` re-apply translations + genre renames to every release; `{"refresh_people": true}` redo every person's lookups |
 | POST | `/v1/scrape` | `{"id": "SSNI-672-4K", "force": false, "providers": ["javbus"]}` |
 | POST | `/v1/scan` | `{"dir": "/library"}` — background bulk scrape |
 | GET | `/v1/translate/health` | LocalAI status + sample translation |

@@ -727,6 +727,11 @@ class TestTranslator(unittest.TestCase):
         from hana.translate import _clean_output
         self.assertEqual(_clean_output("<think>still reasoning about 巨乳"), "")
 
+    def test_english_genre_renames(self):
+        t = make_translator(self.cfg, self.db, mock_localai())
+        self.assertEqual([t.normalize_genre(x) for x in ["Blow", "beautiful girl movie", "Huge Butt", "Creampie"]],
+                         ["Blowjob", "Beautiful Girl", "Big Ass", "Creampie"])
+
     def test_pick_model(self):
         from hana.translate import pick_model
         want = "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M"
@@ -1097,6 +1102,51 @@ class TestPeople(unittest.TestCase):
         self.assertIn("中谷凛", {a["name"] for a in merged["aliases"]})
         run(s.close())
 
+    def test_javdb_tags_merge_with_other_providers(self):
+        """JavDB says "Blow", JavBus says フェラ (-> Blowjob): one genre."""
+        s = self._scraper()
+
+        class P:
+            name = "fake"
+
+            async def fetch(self, cid):
+                return _ok("fake", cid.value, title_original="新作", title_lang="ja",
+                           genres=[{"original": "フェラ", "lang": "ja"},
+                                   {"original": "Blow", "lang": "en", "en": "Blow"},
+                                   {"original": "Beautiful Girl Movie", "lang": "en", "en": "Beautiful Girl Movie"}])
+        s._providers = [P()]
+        rec = run(s.scrape("GESY-079"))
+        self.assertEqual([g["en"] for g in rec["genres"]], ["Blowjob", "Beautiful Girl"])
+        run(s.close())
+
+    def test_stashdb_photos_and_aliases(self):
+        s = self._scraper()
+        s.cfg.people.stashdb_api_key = "key"
+        sent = {}
+
+        class Resp:
+            status_code = 200
+
+            def json(self):
+                return {"data": {"searchPerformer": [
+                    {"id": "x", "name": "Yui Tenma", "aliases": ["天馬ゆい", "Aoi Toda", "戸田あおい"],
+                     "images": [{"url": "https://cdn.stashdb.org/a.jpg", "width": 600, "height": 900},
+                                {"url": "https://cdn.stashdb.org/b.jpg", "width": 800, "height": 1200}]}]}}
+
+        async def post(provider, url, headers=None, json=None, data=None):
+            sent.update(headers=headers, body=json)
+            return Resp()
+        s.people.http = mock.Mock(post=post)
+        s._providers = [self._provider({"GESY-079": [{"name": "天馬ゆい", "role": "actor"}]})]
+        run(s.scrape("GESY-079"))
+        p = s.db.get_person(s.db.release_people("GESY-079")[0]["person_id"])
+        stash = [i for i in p["images"] if i["source"] == "stashdb"]
+        self.assertEqual([i["height"] for i in stash], [900, 1200])
+        self.assertIn("戸田あおい", {a["name"] for a in p["aliases"]})
+        self.assertEqual(sent["headers"]["ApiKey"], "key")
+        self.assertIn("searchPerformer", sent["body"]["query"])
+        run(s.close())
+
     def test_tpdb_performer_aliases_link_records(self):
         """ThePornDB performer search returns aliases -> two records merge."""
         s = self._scraper()
@@ -1240,6 +1290,20 @@ class TestApi(unittest.TestCase):
                 self.assertEqual(found[0]["also_known_as"], ["中谷凛"])
                 found = client.get("/v1/people", params={"name": "Suzu Honjo"}).json()["results"]
                 self.assertEqual(found[0]["person_id"], "p1")
+
+                # her solo release's jacket is offered as a photo
+                os.makedirs(cfg.images.dir, exist_ok=True)
+                poster = os.path.join(cfg.images.dir, "SSNI-672-poster.jpg")
+                if not os.path.exists(poster):
+                    open(poster, "wb").write(jpeg(379, 538))
+                person = client.get("/v1/people/p1").json()
+                lib = [i for i in person["images"] if i["source"].startswith("library/")]
+                self.assertEqual(lib[0]["source"], "library/SSNI-672")
+                self.assertTrue(lib[0]["proxy_url"].endswith("/images/SSNI-672-poster.jpg"))
+
+                job = client.post("/v1/maintenance", json={"retranslate": True}).json()
+                self.assertEqual(job["started"], ["retranslate"])
+                self.assertFalse(client.get("/v1/stats").json()["jobs"]["retranslate"]["running"])
 
 
 if __name__ == "__main__":

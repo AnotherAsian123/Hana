@@ -490,12 +490,29 @@ class PeopleService:
 
     # ---- enrichment ---------------------------------------------------
 
+    async def refresh_all(self, progress: Optional[dict] = None) -> int:
+        """Re-run every photo/alias lookup for every person (after adding a
+        source such as a StashDB key or ThePornDB token)."""
+        ids = self.db.all_person_ids()
+        if progress is not None:
+            progress.update(total=len(ids), done=0)
+        for pid in ids:
+            try:
+                await self.enrich(pid, force=True)
+            except Exception as exc:  # pragma: no cover
+                log.warning("refresh failed for %s: %s", pid, exc)
+            if progress is not None:
+                progress["done"] += 1
+        return len(ids)
+
     async def enrich(self, person_id: str, *, actor: bool = True, force: bool = False) -> Optional[dict]:
         person = self.db.get_person(person_id)
         if person is None:
             return None
         stale = force or not person.get("enriched_at")
         if stale and actor:
+            if self.cfg.people.stashdb_api_key:
+                await self._enrich_stashdb(person)
             if self.cfg.providers.tpdb_token:
                 await self._enrich_tpdb(person)
                 # TPDB aliases may connect this person to another record
@@ -520,6 +537,44 @@ class PeopleService:
                          other.get("name_ja"))
                 self._merge_into(person, other)
         return person
+
+    _STASH_QUERY = ("query($t: String!) { searchPerformer(term: $t, limit: 8) "
+                    "{ id name disambiguation aliases images { url width height } } }")
+
+    async def _enrich_stashdb(self, person: dict) -> None:
+        """StashDB: community performer database — several photos and an
+        alias list per performer. Matched on any known name."""
+        mine = self._keys_of(person)
+        names = [a["name"] for a in person.get("aliases") or []][:4]
+        headers = {"ApiKey": self.cfg.people.stashdb_api_key, "Content-Type": "application/json",
+                   "Accept": "application/json"}
+        for n in names:
+            try:
+                r = await self.http.post("stashdb", self.cfg.people.stashdb_url, headers=headers,
+                                         json={"query": self._STASH_QUERY, "variables": {"t": n}})
+                if r.status_code != 200:
+                    log.info("StashDB HTTP %s for %s", r.status_code, n)
+                    continue
+                data = r.json()
+            except Exception as exc:
+                log.info("StashDB lookup failed for %s: %s", n, exc)
+                continue
+            if data.get("errors"):
+                log.info("StashDB error for %s: %s", n, data["errors"][:1])
+                continue
+            hits = ((data.get("data") or {}).get("searchPerformer")) or []
+            for it in hits if isinstance(hits, list) else []:
+                cand = [c for c in [it.get("name"), *(it.get("aliases") or [])]
+                        if isinstance(c, str) and c.strip()]
+                if not ({name_key(c) for c in cand} & mine):
+                    continue
+                for c in cand:
+                    self._add_alias(person, c, "ja" if has_cjk(c) else "en", "stashdb")
+                imgs = [{"url": i["url"], "source": "stashdb", "width": i.get("width"),
+                         "height": i.get("height")}
+                        for i in it.get("images") or [] if isinstance(i, dict) and i.get("url")]
+                self._add_images(person, imgs)
+                return
 
     async def _enrich_tpdb(self, person: dict) -> None:
         names = [a.get("en") or a["name"] for a in person.get("aliases") or []]

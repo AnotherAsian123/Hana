@@ -135,6 +135,15 @@ def _person_public(p: dict, request: Request, with_releases: bool = True) -> dic
     out["images"] = [dict(i, id=image_id(i["url"]),
                           proxy_url=f"{_base(request)}/v1/people/{p['person_id']}/images/"
                                     f"{image_id(i['url'])}.jpg") for i in p.get("images") or []]
+    if s.cfg.people.library_covers:
+        base = _images_base(request)
+        for row in s.db.solo_posters(p["person_id"], s.cfg.people.library_covers_max):
+            if row.get("path") and os.path.exists(row["path"]):
+                out["images"].append({
+                    "url": row["path"], "source": f"library/{row['release_id']}",
+                    "id": f"lib-{row['release_id']}", "width": row.get("width"),
+                    "height": row.get("height"),
+                    "proxy_url": f"{base}/{os.path.basename(row['path'])}"})
     out["also_known_as"] = [a["name"] for a in p.get("aliases") or []
                             if a["name"] not in (p.get("name_ja"), p.get("name_en"))]
     if with_releases:
@@ -331,6 +340,35 @@ async def merge_people(req: MergeRequest, request: Request) -> dict:
     if p is None:
         raise HTTPException(status_code=404, detail="no such people")
     return _person_public(p, request)
+
+
+class MaintenanceRequest(BaseModel):
+    retranslate: bool = False       # re-apply translation + genre renames to all releases
+    refresh_people: bool = False    # redo every photo/alias lookup for all people
+
+
+@app.post("/v1/maintenance")
+async def maintenance(req: MaintenanceRequest, background: BackgroundTasks) -> dict:
+    """Library-wide jobs without re-scraping providers. Progress: /v1/stats."""
+    s = _scraper()
+    started = []
+    if req.retranslate:
+        job = _state["jobs"]["retranslate"] = {"running": True}
+
+        async def run_rt():
+            await s.retranslate_all(job)
+            job["running"] = False
+        background.add_task(run_rt)
+        started.append("retranslate")
+    if req.refresh_people and s.people is not None:
+        pjob = _state["jobs"]["refresh_people"] = {"running": True}
+
+        async def run_pp():
+            await s.people.refresh_all(pjob)
+            pjob["running"] = False
+        background.add_task(run_pp)
+        started.append("refresh_people")
+    return {"started": started}
 
 
 @app.post("/v1/people/{person_id}/refresh")

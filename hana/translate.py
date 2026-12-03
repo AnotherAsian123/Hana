@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import re
 from typing import Any, Optional
@@ -39,6 +40,18 @@ from .db import Database
 from .models import has_cjk, text_hash
 
 log = logging.getLogger("hana.translate")
+
+# English tag names some providers use for the same genre -> the name the
+# rest of the library uses (JavDB's English UI in particular). Applied to
+# English names too, so the same genre is not listed twice in Jellyfin.
+GENRE_RENAMES: dict[str, str] = {
+    "Blow": "Blowjob", "Blow Job": "Blowjob", "Beautiful Girl Movie": "Beautiful Girl",
+    "Huge Butt": "Big Ass", "Big Butt": "Big Ass", "Solowork": "Featured Actress",
+    "Solo Work": "Featured Actress", "Facials": "Facial", "Big Breasts": "Big Tits",
+    "Nasty, Hardcore": "Hardcore", "Female College Student": "College Student",
+    "Married Woman, Housewife": "Married Woman", "Subjectivity": "POV",
+    "Threesome / Foursome": "Threesome / Foursome", "Over 4 Hours": "Over 4 Hours",
+}
 
 # Small built-in seed; genre_dict.json (shipped next to config.yaml) is the
 # authoritative, user-extendable map and is merged over this.
@@ -119,6 +132,7 @@ class Translator:
         self.cfg = cfg
         self.db = db
         self.genre = dict(DEFAULT_GENRE_DICT)
+        self.genre.update(GENRE_RENAMES)
         self._genre_lower: dict[str, str] = {}
         if genre_dict is not None:
             self.genre.update(genre_dict)
@@ -136,19 +150,30 @@ class Translator:
     # ---- setup ----------------------------------------------------------
 
     def _load_genre_dict_file(self, root_cfg: Optional[Config]) -> None:
-        path = resolve_path(root_cfg or Config(), self.cfg.genre_dict) if self.cfg.genre_dict else None
-        if not path:
+        """Bundled genre_dict.json first, then the user's copy (appdata) on
+        top: new built-in entries reach existing installs, user edits win."""
+        bundled = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "genre_dict.json")
+        user = resolve_path(root_cfg or Config(), self.cfg.genre_dict) if self.cfg.genre_dict else None
+        paths = [p for p in dict.fromkeys([bundled, user]) if p and os.path.exists(p)]
+        if not paths:
             log.warning("genre dictionary %r not found; using built-in seed only",
                         self.cfg.genre_dict)
-            return
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                self.genre.update({k: v for k, v in data.items() if isinstance(v, str)})
-                log.info("loaded %d genre translations from %s", len(data), path)
-        except Exception as exc:  # pragma: no cover
-            log.warning("could not load genre dict %s: %s", path, exc)
+        for path in paths:
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if isinstance(data, dict):
+                    self.genre.update({k: v for k, v in data.items() if isinstance(v, str)})
+                    log.info("loaded %d genre translations from %s", len(data), path)
+            except Exception as exc:  # pragma: no cover
+                log.warning("could not load genre dict %s: %s", path, exc)
+
+    def normalize_genre(self, name: str) -> str:
+        """Map an English genre to the library's canonical name
+        ("Blow" -> "Blowjob"); unknown names are returned unchanged."""
+        n = (name or "").strip()
+        return self._genre_lower.get(n.lower(), n) if n and not has_cjk(n) else n
 
     def _reindex(self) -> None:
         self._genre_lower = {k.strip().lower(): v for k, v in self.genre.items()}

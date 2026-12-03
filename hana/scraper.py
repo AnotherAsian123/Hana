@@ -153,6 +153,9 @@ class Scraper:
                 g["en"] = en
             elif has_cjk(g.get("original")):
                 pending = True
+        for g in merged.genres:   # same genre, same name ("Blow" -> "Blowjob")
+            if g.get("en"):
+                g["en"] = tr.normalize_genre(g["en"])
         merged.genres = _dedupe_genres(merged.genres, tcfg.genre_blocklist)
 
         # title / overview
@@ -244,6 +247,21 @@ class Scraper:
             pending=1 if extra.get("pending") else 0)
         await self._resolve_people(release_id, merged.people)
         return self.db.get_release(release_id)
+
+    async def retranslate_all(self, progress: Optional[dict] = None) -> int:
+        """Re-run translation/genre normalization/people linking for every
+        stored release (no provider requests; LLM results are cached)."""
+        ids = self.db.all_release_ids()
+        if progress is not None:
+            progress.update(total=len(ids), done=0)
+        for rid in ids:
+            try:
+                await self.retranslate(rid)
+            except Exception as exc:  # pragma: no cover
+                log.warning("retranslate failed for %s: %s", rid, exc)
+            if progress is not None:
+                progress["done"] += 1
+        return len(ids)
 
     async def backfill_pending(self, limit: int = 50) -> int:
         n = 0
