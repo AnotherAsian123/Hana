@@ -263,6 +263,44 @@ class TestLadder(unittest.TestCase):
         self.assertEqual(first["headers"]["server"], "cloudflare")
         self.assertIn("non-text", page_snippet(b"\x8b\x1f\x00binary"))
 
+    def test_javdb_japan_block_is_geo_block(self):
+        from hana.providers.javdb import JavDBProvider
+        body = ("<html><body><p>Due to copyright restrictions, access to this site is prohibited in "
+                "the country where your internet is located. 由於版權限制，本站禁止了你的網路所在國家的訪問。"
+                "</p></body></html>").encode()
+        v = classify(200, "https://javdb.com/search?q=GESY-079", body,
+                     challenge_markers=JavDBProvider.challenge_markers,
+                     geo_markers=JavDBProvider.geo_markers)
+        self.assertIs(v, Verdict.GEO_BLOCK)
+
+    def test_browser_tier_uses_provider_proxy(self):
+        from hana.antibot import Fetcher
+        from hana.config import BrowserConfig, NetConfig
+        net = NetConfig(min_interval=0, jitter=0, impersonate=False,
+                        provider_proxies={"javdb": "http://192.168.1.3:8890"})
+        http = mock.Mock(can_impersonate=False)
+
+        class R:
+            status_code = 403
+            content = TestLadder.CF_PAGE
+            url = "https://javdb.com/x"
+            headers = {}
+
+        async def get(*a, **k):
+            return R()
+        http.get = get
+        f = Fetcher(http, net, BrowserConfig(enabled=False), use_browser=False)
+        seen = {}
+
+        class B:
+            async def fetch(self, url, headers=None, wait_selector=None, proxy=None):
+                seen["proxy"] = proxy
+                return 200, "<title>ok</title><div class='movie-list'></div>", url
+        f.browser = B()
+        v, *_ = run(f.get_page("javdb", "https://javdb.com/x", challenge_markers=("just a moment",)))
+        self.assertIs(v, Verdict.SUCCESS)
+        self.assertEqual(seen["proxy"], "http://192.168.1.3:8890")
+
     def test_flaresolverr_last_resort(self):
         f = self._fetcher(impersonate_body=self.CF_PAGE, flaresolverr="http://127.0.0.1:8191")
         v, body, final, tier = run(f.get_page("javdb", "https://javdb.com/search?q=x",

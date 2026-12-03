@@ -201,11 +201,20 @@ is stored with `pending: true` and re-translated automatically every
 **JavDB.** Community-maintained credits: it names the performer on
 "amateur"-style labels (GESY, SIRO, 300MIUM…) where FANZA and JavBus credit
 nobody, supplies English tags and scene shots, and its actor pages list every
-other stage name an actress has used (fed into the people grouping). JavDB
-refuses some countries (reported as `geo_block` in `/v1/debug/javdb/{id}`);
-if your VPN exit is one of them, send just JavDB through another proxy, e.g. a
-second Gluetun in a different country: env `HANA_PROXY_JAVDB=http://<ip>:<port>`
-or `net.provider_proxies: {javdb: ...}` in config.yaml.
+other stage name an actress has used (fed into the people grouping).
+
+JavDB **blocks Japan** ("access to this site is prohibited in the country…",
+reported as `geo_block`), while FANZA needs a Japanese exit. Give JavDB its
+own exit through a second Gluetun:
+
+1. Add a second Gluetun container (e.g. `GluetunVPN-JavDB`) with its own
+   WireGuard key and `SERVER_COUNTRIES` outside Japan (e.g. `Singapore`).
+2. On it set `HTTPPROXY=on` and publish container port `8888` on a free host
+   port, e.g. `8890`. Nothing needs to join its network.
+3. On Hana add `HANA_PROXY_JAVDB=http://<unraid-ip>:8890`.
+
+All of JavDB (pages, actor pages, images, the browser tier) then uses that
+exit; everything else stays on Japan.
 
 **Artwork.** All jacket candidates are measured and the largest wins. The
 poster is the front-cover half of that jacket (≈379×538 from an 800×538

@@ -148,14 +148,17 @@ class BrowserTier:
             self._browser = await self._pw.chromium.launch(**launch)
 
     async def fetch(self, url: str, *, headers: Optional[dict[str, str]] = None,
-                    wait_selector: Optional[str] = None) -> tuple[int, str, str]:
+                    wait_selector: Optional[str] = None,
+                    proxy: Optional[str] = None) -> tuple[int, str, str]:
         await self._ensure()
         headers = dict(headers or {})
         cookie = headers.pop("Cookie", "")
         headers.pop("X-Wait-Selector", None)
-        ctx = await self._browser.new_context(user_agent=self.net.user_agent,
-                                              locale="ja-JP",
-                                              extra_http_headers=headers)
+        ctx_args: dict = {"user_agent": self.net.user_agent, "locale": "ja-JP",
+                          "extra_http_headers": headers}
+        if proxy:   # per-provider exit (e.g. JavDB via a non-Japanese Gluetun)
+            ctx_args["proxy"] = {"server": proxy}
+        ctx = await self._browser.new_context(**ctx_args)
         if cookie:
             await ctx.add_cookies(_cookies_for(url, cookie))
         page = await ctx.new_page()
@@ -289,7 +292,8 @@ class Fetcher:
         if allow_browser and self.browser is not None:
             try:
                 status, html, f3 = await self.browser.fetch(
-                    url, headers=headers, wait_selector=wait_selector)
+                    url, headers=headers, wait_selector=wait_selector,
+                    proxy=self.cfg.provider_proxies.get(provider) or None)
                 b3 = html.encode("utf-8", "ignore")
                 v3 = judge(status, f3, b3)
                 note(3, status, f3, b3, v3)

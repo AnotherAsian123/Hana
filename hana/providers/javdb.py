@@ -22,9 +22,9 @@ Pages (English UI via ``locale=en``; age gate via the ``over18`` cookie):
     .section-meta                        "上川星空, 戸田あおい, ..." (other names)
     .actor-avatar span.avatar            photo (background-image)
 
-JavDB refuses some countries; that is reported as GEO_BLOCK. If your VPN
-exit is one of them, point this provider at a second Gluetun in another
-country with ``net.provider_proxies: {javdb: http://...}``.
+JavDB refuses some countries, **including Japan** (where FANZA needs you to
+be); that is reported as GEO_BLOCK. Point this provider at a second Gluetun
+in another country with ``HANA_PROXY_JAVDB`` / ``net.provider_proxies``.
 """
 from __future__ import annotations
 
@@ -129,7 +129,12 @@ class JavDBProvider(Provider):
     base_url = "https://javdb.com"
     challenge_markers = ("just a moment", "cf-chl", "challenge-platform", "/cdn-cgi/challenge",
                          "verify you are human")
-    geo_markers = ("not available in your region", "not available in your country",
+    # JavDB refuses Japan (seen live on a Tokyo exit):
+    # "Due to copyright restrictions, access to this site is prohibited in the
+    #  country where your internet is located. 由於版權限制，本站禁止了你的網路所在國家的訪問。"
+    geo_markers = ("access to this site is prohibited in the country",
+                   "due to copyright restrictions", "由於版權限制", "由于版权限制",
+                   "not available in your region", "not available in your country",
                    "unavailable in your region", "このサイトはお住まいの地域")
     wait_selector = ".movie-list, nav.movie-panel-info"
     search_expect = ("movie-list", "empty-message")
