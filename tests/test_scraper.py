@@ -166,6 +166,73 @@ class TestClassify(unittest.TestCase):
         self.assertIs(v, Verdict.GEO_BLOCK)
 
 
+class TestLadder(unittest.TestCase):
+    CF_PAGE = (b"<html><head><title>Just a moment...</title></head><body>"
+               b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script></body></html>")
+    NORMAL_WITH_CF_SCRIPT = (b"<html><head><title>GESY-079 | JavDB</title></head><body>content"
+                             b"<script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script></body></html>")
+
+    def test_cloudflare_script_on_normal_page_is_not_a_challenge(self):
+        from hana.providers.javdb import JavDBProvider
+        v = classify(200, "https://javdb.com/search?q=x", self.NORMAL_WITH_CF_SCRIPT,
+                     challenge_markers=JavDBProvider.challenge_markers)
+        self.assertIs(v, Verdict.SUCCESS)
+
+    def test_real_challenge_page(self):
+        from hana.providers.javdb import JavDBProvider
+        for status in (200, 403):
+            v = classify(status, "https://javdb.com/search?q=x", self.CF_PAGE,
+                         challenge_markers=JavDBProvider.challenge_markers)
+            self.assertIs(v, Verdict.CHALLENGE)
+
+    def _fetcher(self, impersonate_body=None, flaresolverr=None):
+        from hana.antibot import Fetcher
+        from hana.config import BrowserConfig, NetConfig
+        net = NetConfig(min_interval=0, jitter=0, flaresolverr_url=flaresolverr or "")
+        http = mock.Mock()
+
+        class R:
+            status_code = 403
+            content = self.CF_PAGE
+            url = "https://javdb.com/search?q=x"
+
+        async def get(*a, **k):
+            return R()
+        http.get = get
+        http.can_impersonate = impersonate_body is not None
+
+        async def get_imp(provider, url, **k):
+            return 200, impersonate_body, url
+        http.get_impersonate = get_imp
+
+        async def post(provider, url, json=None, **k):
+            class FR:
+                def json(self_):
+                    return {"status": "ok", "solution": {"status": 200, "url": json["url"],
+                                                         "response": "<title>ok</title>solved"}}
+            return FR()
+        http.post = post
+        return Fetcher(http, net, BrowserConfig(enabled=False), use_browser=False)
+
+    def test_impersonation_tier_recovers(self):
+        f = self._fetcher(impersonate_body=self.NORMAL_WITH_CF_SCRIPT)
+        v, body, final, tier = run(f.get_page("javdb", "https://javdb.com/search?q=x",
+                                              challenge_markers=("just a moment",)))
+        self.assertEqual((v, tier), (Verdict.SUCCESS, 2))
+        trace = list(f.diag_log["javdb"])[-1]["tiers"]
+        self.assertEqual([t["via"] for t in trace], ["http", "impersonate"])
+        self.assertEqual(trace[0]["status"], 403)
+        self.assertEqual(trace[0]["title"], "Just a moment...")
+
+    def test_flaresolverr_last_resort(self):
+        f = self._fetcher(impersonate_body=self.CF_PAGE, flaresolverr="http://127.0.0.1:8191")
+        v, body, final, tier = run(f.get_page("javdb", "https://javdb.com/search?q=x",
+                                              challenge_markers=("just a moment",),
+                                              headers={"Cookie": "over18=1"}))
+        self.assertEqual((v, tier), (Verdict.SUCCESS, 4))
+        self.assertIn(b"solved", body)
+
+
 # ---------------------------------------------------------------------------
 # provider parsers (fixtures)
 # ---------------------------------------------------------------------------

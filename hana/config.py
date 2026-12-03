@@ -63,6 +63,10 @@ class NetConfig:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     )
+    # tier 2: retry blocked pages with Chrome's TLS fingerprint (curl_cffi)
+    impersonate: bool = True
+    # tier 4: FlareSolverr endpoint, e.g. http://127.0.0.1:8191 ("" = off)
+    flaresolverr_url: str = ""
     min_interval: float = 1.5   # per-domain spacing (seconds)
     jitter: float = 0.5
     max_retries: int = 2
@@ -192,6 +196,7 @@ def _apply_env(cfg: Config) -> Config:
     if proxy is not None:
         n.proxy = proxy.strip()
     n.user_agent = _env("HANA_UA", n.user_agent) or n.user_agent
+    n.flaresolverr_url = (_env("HANA_FLARESOLVERR_URL", n.flaresolverr_url) or "").rstrip("/")
     # HANA_PROXY_<PROVIDER>=http://... (e.g. HANA_PROXY_JAVDB)
     for key, value in os.environ.items():
         if key.startswith("HANA_PROXY_") and len(key) > len("HANA_PROXY_"):

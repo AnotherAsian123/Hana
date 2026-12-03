@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from collections import deque
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
@@ -24,7 +26,44 @@ from .models import ProviderResult, Verdict
 
 log = logging.getLogger("hana.antibot")
 
-TIER_NAMES = {1: "http", 2: "backoff", 3: "browser"}
+TIER_NAMES = {1: "http", 2: "impersonate", 3: "browser", 4: "flaresolverr"}
+
+
+_TITLE = re.compile(rb"<title[^>]*>(.*?)</title>", re.I | re.S)
+# titles of generic bot-check pages (Cloudflare and friends)
+_CHALLENGE_TITLES = ("just a moment", "attention required", "verify you are human",
+                     "please wait", "checking your browser", "ddos-guard", "security check")
+
+
+def page_title(body: bytes) -> str:
+    m = _TITLE.search(body[:20000])
+    return m.group(1).decode("utf-8", "ignore").strip()[:200] if m else ""
+
+
+def matched_marker(status_code: int, final_url: str, body: bytes,
+                   challenge_markers: tuple[str, ...]) -> Optional[str]:
+    """Which challenge sign fired (for diagnostics), or None.
+
+    A 200 page counts as a challenge only when its *URL or title* says so:
+    many normal pages embed Cloudflare's bot-detection script, so a word
+    match anywhere in the body is not evidence of a wall. 403/429/503
+    responses are checked against the page head as well.
+    """
+    url = final_url.lower()
+    title = page_title(body).lower()
+    for m in challenge_markers:
+        ml = m.lower()
+        if ml in url or (ml in title):
+            return m
+    for t in _CHALLENGE_TITLES:
+        if t in title:
+            return f"title:{t}"
+    if status_code in (403, 429, 503):
+        head = body[:8000].decode("utf-8", "ignore").lower()
+        for m in challenge_markers + ("cf-chl", "cf_chl", "turnstile"):
+            if m.lower() in head:
+                return m
+    return None
 
 
 def classify(status_code: int, final_url: str, body: bytes, *,
@@ -37,7 +76,7 @@ def classify(status_code: int, final_url: str, body: bytes, *,
         return Verdict.GEO_BLOCK
     if status_code == 404 or status_code == 410:
         return Verdict.NOT_FOUND
-    hit = any(m.lower() in low or m.lower() in url for m in challenge_markers)
+    hit = matched_marker(status_code, final_url, body, challenge_markers) is not None
     if status_code in (403, 429, 503):
         return Verdict.CHALLENGE if hit else Verdict.SOFT_BLOCK
     if status_code >= 500 or status_code in (301, 302, 303, 307, 308):
@@ -142,6 +181,9 @@ class Fetcher:
         self.cfg = cfg
         self.browser = BrowserTier(browser_cfg, cfg) if (use_browser and browser_cfg.enabled) else None
         self.tier_log: dict[str, dict[str, int]] = {}
+        # last ladder trace per (provider, url) / per provider, for /v1/debug
+        self.last_diag: dict[tuple[str, str], dict] = {}
+        self.diag_log: dict[str, deque] = {}
 
     def _record(self, provider: str, tier: int, verdict: Verdict) -> None:
         d = self.tier_log.setdefault(provider, {})
@@ -157,38 +199,114 @@ class Fetcher:
                        wait_selector: Optional[str] = None
                        ) -> tuple[Verdict, bytes, str, int]:
         """Fetch a page through the ladder. Returns
-        ``(verdict, body, final_url, tier)``."""
+        ``(verdict, body, final_url, tier)``.
+
+        1 http         httpx (+ one backoff retry on soft blocks)
+        2 impersonate  curl_cffi with Chrome's TLS/HTTP2 fingerprint — gets
+                       past most Cloudflare bot checks without a browser
+        3 browser      headless Chromium (Playwright)
+        4 flaresolverr FlareSolverr container, if ``net.flaresolverr_url``
+        """
+        trace: list[dict] = []
+        diag = {"url": url, "tiers": trace}
+        self.last_diag[(provider, url)] = diag
+        if len(self.last_diag) > 500:
+            self.last_diag.clear()
+        self.diag_log.setdefault(provider, deque(maxlen=12)).append(diag)
+
+        def note(tier: int, status: Optional[int], final: str, body: bytes, verdict: Verdict,
+                 error: Optional[str] = None) -> None:
+            trace.append({"tier": tier, "via": TIER_NAMES.get(tier), "status": status,
+                          "final_url": final, "title": page_title(body) if body else "",
+                          "marker": matched_marker(status or 0, final, body, challenge_markers)
+                          if body else None, "verdict": verdict.value,
+                          **({"error": error} if error else {})})
+            self._record(provider, tier, verdict)
+
+        done = (Verdict.SUCCESS, Verdict.NOT_FOUND, Verdict.GEO_BLOCK)
         verdict = Verdict.ERROR
         body, final = b"", url
-        for tier in (1, 2):
+        for attempt in (1, 2):
             try:
                 resp = await self.http.get(provider, url, headers=headers, params=params)
                 body, final = resp.content, str(resp.url)
                 verdict = classify(resp.status_code, final, body,
-                                   challenge_markers=challenge_markers,
-                                   geo_markers=geo_markers)
+                                   challenge_markers=challenge_markers, geo_markers=geo_markers)
+                note(1, resp.status_code, final, body, verdict)
             except Exception as exc:  # network error
-                log.info("%s tier %d network error for %s: %s", provider, tier, url, exc)
                 verdict = Verdict.SOFT_BLOCK
-            self._record(provider, tier, verdict)
-            if verdict in (Verdict.SUCCESS, Verdict.NOT_FOUND, Verdict.GEO_BLOCK):
-                return verdict, body, final, tier
-            if verdict is Verdict.CHALLENGE:
-                break                     # retrying plain HTTP will not help
-            await asyncio.sleep(1.5 + tier)
+                note(1, None, url, b"", verdict, str(exc))
+            if verdict in done:
+                return verdict, body, final, 1
+            if verdict is Verdict.CHALLENGE or attempt == 2:
+                break
+            await asyncio.sleep(2.5)
+
+        # tier 2: browser-grade TLS fingerprint
+        if self.http.can_impersonate:
+            try:
+                status, b2, f2 = await self.http.get_impersonate(provider, url, headers=headers,
+                                                                 params=params)
+                v2 = classify(status, f2, b2, challenge_markers=challenge_markers,
+                              geo_markers=geo_markers)
+                note(2, status, f2, b2, v2)
+                if v2 in done:
+                    return v2, b2, f2, 2
+                verdict, body, final = v2, b2, f2
+            except Exception as exc:
+                note(2, None, url, b"", Verdict.ERROR, str(exc))
+
+        # tier 3: real (headless) browser
         if allow_browser and self.browser is not None:
             try:
-                status, html, final = await self.browser.fetch(
+                status, html, f3 = await self.browser.fetch(
                     url, headers=headers, wait_selector=wait_selector)
-                body = html.encode("utf-8", "ignore")
-                verdict = classify(status, final, body,
-                                   challenge_markers=challenge_markers,
-                                   geo_markers=geo_markers)
-                self._record(provider, 3, verdict)
-                return verdict, body, final, 3
+                b3 = html.encode("utf-8", "ignore")
+                v3 = classify(status, f3, b3, challenge_markers=challenge_markers,
+                              geo_markers=geo_markers)
+                note(3, status, f3, b3, v3)
+                if v3 in done:
+                    return v3, b3, f3, 3
+                verdict, body, final = v3, b3, f3
             except Exception as exc:  # pragma: no cover - network
+                note(3, None, url, b"", Verdict.ERROR, str(exc))
                 log.warning("browser tier failed for %s: %s", url, exc)
-        return verdict, body, final, 2
+
+        # tier 4: FlareSolverr
+        if self.cfg.flaresolverr_url:
+            try:
+                status, b4, f4 = await self._flaresolverr(url, headers=headers, params=params)
+                v4 = classify(status, f4, b4, challenge_markers=challenge_markers,
+                              geo_markers=geo_markers)
+                note(4, status, f4, b4, v4)
+                if v4 in done:
+                    return v4, b4, f4, 4
+                verdict, body, final = v4, b4, f4
+            except Exception as exc:
+                note(4, None, url, b"", Verdict.ERROR, str(exc))
+                log.warning("flaresolverr failed for %s: %s", url, exc)
+        return verdict, body, final, trace[-1]["tier"] if trace else 1
+
+    async def _flaresolverr(self, url: str, *, headers: Optional[dict[str, str]] = None,
+                            params: Optional[dict] = None) -> tuple[int, bytes, str]:
+        from urllib.parse import urlencode
+        if params:
+            url = url + ("&" if "?" in url else "?") + urlencode(params)
+        cookies = []
+        for part in (headers or {}).get("Cookie", "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                cookies.append({"name": k, "value": v})
+        payload = {"cmd": "request.get", "url": url, "maxTimeout": 60000,
+                   **({"cookies": cookies} if cookies else {})}
+        r = await self.http.post("flaresolverr", self.cfg.flaresolverr_url.rstrip("/") + "/v1",
+                                 json=payload)
+        data = r.json()
+        sol = data.get("solution") or {}
+        if data.get("status") != "ok":
+            raise RuntimeError(data.get("message") or "flaresolverr error")
+        return int(sol.get("status") or 200), (sol.get("response") or "").encode("utf-8"), \
+            sol.get("url") or url
 
     async def fetch(self, provider: str, url: str, *,
                     challenge_markers: tuple[str, ...],

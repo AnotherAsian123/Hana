@@ -96,14 +96,14 @@ class Provider:
             wait_selector=self.wait_selector)
 
     async def _fetch_via_search(self, cid: CanonicalId, search_url: str) -> ProviderResult:
-        verdict, body, final, _tier = await self.fetcher.get_page(
+        verdict, body, final, tier = await self.fetcher.get_page(
             self.name, search_url,
             challenge_markers=self.challenge_markers,
             geo_markers=self.geo_markers,
             headers=self.request_headers())
         if verdict is not Verdict.SUCCESS:
             return ProviderResult(verdict=verdict, canonical_id=cid.value,
-                                  error=f"search {verdict.value}")
+                                  error=f"search {verdict.value}", tier=tier)
         detail = self.extract_detail_link(cid, body.decode("utf-8", "ignore"), final)
         if not detail:
             return ProviderResult(verdict=Verdict.NOT_FOUND, canonical_id=cid.value,

@@ -420,10 +420,18 @@ async def debug_provider(provider: str, release_id: str) -> dict:
         raise HTTPException(status_code=400, detail="no id")
     s = _scraper()
     p = cls(s.fetcher, s.cfg.providers)
+    log_q = s.fetcher.diag_log.setdefault(provider, __import__("collections").deque(maxlen=12))
+    before = len(log_q) and log_q[-1]
     r = await p.fetch(cid)
     rec = r.record
+    pages = list(log_q)
+    if before:
+        pages = pages[pages.index(before) + 1:] if before in pages else pages
     return {"provider": provider, "id": cid.value, "suffixes": list(cid.suffixes),
             "verdict": r.verdict.value, "tier": r.tier, "error": r.error,
+            # every page fetched for this lookup, per ladder tier:
+            # status, final URL, page title, which challenge sign matched
+            "pages": pages,
             "record": None if rec is None else {
                 k: v for k, v in rec.__dict__.items() if k != "raw"},
             "raw": None if rec is None else rec.raw}

@@ -58,6 +58,7 @@ class HttpClient:
     def __init__(self, cfg: NetConfig):
         self.cfg = cfg
         self._clients: dict[str, httpx.AsyncClient] = {}
+        self._imp_sessions: dict = {}
         self.limiter = RateLimiter(cfg.min_interval, cfg.jitter)
 
     def _client(self, provider: str) -> httpx.AsyncClient:
@@ -82,6 +83,30 @@ class HttpClient:
         await self.limiter.wait(host_of(url))
         return await self._client(provider).get(url, headers=headers or {}, params=params or None)
 
+    @property
+    def can_impersonate(self) -> bool:
+        try:
+            import curl_cffi  # noqa: F401
+            return self.cfg.impersonate
+        except Exception:
+            return False
+
+    async def get_impersonate(self, provider: str, url: str, *,
+                              headers: Optional[dict[str, str]] = None,
+                              params: Optional[dict] = None) -> tuple[int, bytes, str]:
+        """GET with a real Chrome TLS/HTTP2 fingerprint (curl_cffi)."""
+        from curl_cffi.requests import AsyncSession
+        if provider not in self._imp_sessions:
+            proxy = (self.cfg.provider_proxies.get(provider, self.cfg.proxy)
+                     if self.cfg.provider_proxies else self.cfg.proxy) or None
+            self._imp_sessions[provider] = AsyncSession(
+                impersonate="chrome", timeout=self.cfg.timeout, allow_redirects=True,
+                proxies={"http": proxy, "https": proxy} if proxy else None)
+        await self.limiter.wait(host_of(url))
+        hdrs = {"Accept-Language": "ja,en-US;q=0.8,en;q=0.6", **(headers or {})}
+        r = await self._imp_sessions[provider].get(url, headers=hdrs, params=params)
+        return r.status_code, r.content, str(r.url)
+
     async def post(self, provider: str, url: str, *,
                    headers: Optional[dict[str, str]] = None,
                    json: Optional[dict] = None,
@@ -101,3 +126,9 @@ class HttpClient:
         for c in self._clients.values():
             await c.aclose()
         self._clients.clear()
+        for sess in self._imp_sessions.values():
+            try:
+                await sess.close()
+            except Exception:  # pragma: no cover
+                pass
+        self._imp_sessions.clear()
