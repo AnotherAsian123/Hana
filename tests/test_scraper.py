@@ -166,6 +166,16 @@ class TestClassify(unittest.TestCase):
         self.assertIs(v, Verdict.GEO_BLOCK)
 
 
+class TestDependencies(unittest.TestCase):
+    def test_no_vulnerable_brotli_requirement(self):
+        """CVE-2026-111497: no standalone brotli package (httpx would then
+        decode untrusted br bodies); curl_cffi pinned to a patched bundle."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        req = open(os.path.join(root, "requirements.txt")).read().lower()
+        self.assertNotIn("\nbrotli", "\n" + req)
+        self.assertIn("curl_cffi>=0.17.0", req)
+
+
 class TestLadder(unittest.TestCase):
     CF_PAGE = (b"<html><head><title>Just a moment...</title></head><body>"
                b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script></body></html>")
@@ -223,6 +233,35 @@ class TestLadder(unittest.TestCase):
         self.assertEqual([t["via"] for t in trace], ["http", "impersonate"])
         self.assertEqual(trace[0]["status"], 403)
         self.assertEqual(trace[0]["title"], "Just a moment...")
+
+    def test_unexpected_page_escalates_and_is_explained(self):
+        """GESY-079 on a Japanese exit: 200, no title, no results list."""
+        from hana.antibot import Fetcher, page_snippet
+        from hana.config import BrowserConfig, NetConfig
+        http = mock.Mock()
+
+        class R:
+            status_code = 200
+            content = b"<html><body><p>This site is not available.</p></body></html>"
+            url = "https://javdb.com/search?q=GESY-079"
+            headers = {"content-type": "text/html", "server": "cloudflare"}
+
+        async def get(*a, **k):
+            return R()
+
+        async def get_imp(provider, url, **k):
+            return 200, JAVDB_SEARCH.encode(), url
+        http.get, http.get_impersonate, http.can_impersonate = get, get_imp, True
+        f = Fetcher(http, NetConfig(min_interval=0, jitter=0), BrowserConfig(enabled=False),
+                    use_browser=False)
+        v, body, final, tier = run(f.get_page("javdb", R.url, challenge_markers=(),
+                                              expect=("movie-list", "empty-message")))
+        self.assertEqual((v, tier), (Verdict.SUCCESS, 2))
+        first = list(f.diag_log["javdb"])[-1]["tiers"][0]
+        self.assertEqual(first["marker"], "unexpected-page")
+        self.assertIn("not available", first["snippet"])
+        self.assertEqual(first["headers"]["server"], "cloudflare")
+        self.assertIn("non-text", page_snippet(b"\x8b\x1f\x00binary"))
 
     def test_flaresolverr_last_resort(self):
         f = self._fetcher(impersonate_body=self.CF_PAGE, flaresolverr="http://127.0.0.1:8191")

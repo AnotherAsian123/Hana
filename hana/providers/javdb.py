@@ -132,6 +132,7 @@ class JavDBProvider(Provider):
     geo_markers = ("not available in your region", "not available in your country",
                    "unavailable in your region", "このサイトはお住まいの地域")
     wait_selector = ".movie-list, nav.movie-panel-info"
+    search_expect = ("movie-list", "empty-message")
     max_actor_pages = 6
 
     def __init__(self, fetcher, settings=None):

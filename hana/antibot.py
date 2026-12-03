@@ -35,6 +35,19 @@ _CHALLENGE_TITLES = ("just a moment", "attention required", "verify you are huma
                      "please wait", "checking your browser", "ddos-guard", "security check")
 
 
+def page_snippet(body: bytes, n: int = 240) -> str:
+    """First visible text of a page (for diagnostics)."""
+    head = body[:4000].decode("utf-8", "replace")
+    bad = sum(1 for c in head if c == "\ufffd" or (ord(c) < 32 and c not in "\r\n\t"))
+    if head and bad / len(head) > 0.1:
+        return f"<{len(body)} bytes of non-text data: compressed or binary?>"
+    text = body[:60000].decode("utf-8", "ignore")
+    text = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", text)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:n]
+
+
 def page_title(body: bytes) -> str:
     m = _TITLE.search(body[:20000])
     return m.group(1).decode("utf-8", "ignore").strip()[:200] if m else ""
@@ -196,7 +209,8 @@ class Fetcher:
                        headers: Optional[dict[str, str]] = None,
                        params: Optional[dict] = None,
                        allow_browser: bool = True,
-                       wait_selector: Optional[str] = None
+                       wait_selector: Optional[str] = None,
+                       expect: tuple[str, ...] = ()
                        ) -> tuple[Verdict, bytes, str, int]:
         """Fetch a page through the ladder. Returns
         ``(verdict, body, final_url, tier)``.
@@ -215,13 +229,27 @@ class Fetcher:
         self.diag_log.setdefault(provider, deque(maxlen=12)).append(diag)
 
         def note(tier: int, status: Optional[int], final: str, body: bytes, verdict: Verdict,
-                 error: Optional[str] = None) -> None:
+                 error: Optional[str] = None, headers_out: Optional[dict] = None) -> None:
+            marker = matched_marker(status or 0, final, body, challenge_markers) if body else None
+            if verdict is Verdict.CHALLENGE and marker is None and expect:
+                marker = "unexpected-page"
             trace.append({"tier": tier, "via": TIER_NAMES.get(tier), "status": status,
                           "final_url": final, "title": page_title(body) if body else "",
-                          "marker": matched_marker(status or 0, final, body, challenge_markers)
-                          if body else None, "verdict": verdict.value,
+                          "bytes": len(body or b""), "marker": marker, "verdict": verdict.value,
+                          "snippet": page_snippet(body) if body else "",
+                          **({"headers": headers_out} if headers_out else {}),
                           **({"error": error} if error else {})})
             self._record(provider, tier, verdict)
+
+        def judge(status: int, final: str, body: bytes) -> Verdict:
+            v = classify(status, final, body, challenge_markers=challenge_markers,
+                         geo_markers=geo_markers)
+            # a 200 that is not the page we asked for (no expected element):
+            # treat as a wall so the ladder escalates instead of giving up
+            if v is Verdict.SUCCESS and expect and not any(
+                    e.encode() in body for e in expect):
+                return Verdict.CHALLENGE
+            return v
 
         done = (Verdict.SUCCESS, Verdict.NOT_FOUND, Verdict.GEO_BLOCK)
         verdict = Verdict.ERROR
@@ -230,9 +258,11 @@ class Fetcher:
             try:
                 resp = await self.http.get(provider, url, headers=headers, params=params)
                 body, final = resp.content, str(resp.url)
-                verdict = classify(resp.status_code, final, body,
-                                   challenge_markers=challenge_markers, geo_markers=geo_markers)
-                note(1, resp.status_code, final, body, verdict)
+                verdict = judge(resp.status_code, final, body)
+                hdrs = {k: resp.headers.get(k) for k in ("content-type", "content-encoding",
+                                                          "server", "cf-ray", "location")
+                        if resp.headers.get(k)} if getattr(resp, "headers", None) is not None else None
+                note(1, resp.status_code, final, body, verdict, headers_out=hdrs)
             except Exception as exc:  # network error
                 verdict = Verdict.SOFT_BLOCK
                 note(1, None, url, b"", verdict, str(exc))
@@ -247,8 +277,7 @@ class Fetcher:
             try:
                 status, b2, f2 = await self.http.get_impersonate(provider, url, headers=headers,
                                                                  params=params)
-                v2 = classify(status, f2, b2, challenge_markers=challenge_markers,
-                              geo_markers=geo_markers)
+                v2 = judge(status, f2, b2)
                 note(2, status, f2, b2, v2)
                 if v2 in done:
                     return v2, b2, f2, 2
@@ -262,8 +291,7 @@ class Fetcher:
                 status, html, f3 = await self.browser.fetch(
                     url, headers=headers, wait_selector=wait_selector)
                 b3 = html.encode("utf-8", "ignore")
-                v3 = classify(status, f3, b3, challenge_markers=challenge_markers,
-                              geo_markers=geo_markers)
+                v3 = judge(status, f3, b3)
                 note(3, status, f3, b3, v3)
                 if v3 in done:
                     return v3, b3, f3, 3
@@ -276,8 +304,7 @@ class Fetcher:
         if self.cfg.flaresolverr_url:
             try:
                 status, b4, f4 = await self._flaresolverr(url, headers=headers, params=params)
-                v4 = classify(status, f4, b4, challenge_markers=challenge_markers,
-                              geo_markers=geo_markers)
+                v4 = judge(status, f4, b4)
                 note(4, status, f4, b4, v4)
                 if v4 in done:
                     return v4, b4, f4, 4

@@ -17,7 +17,11 @@ COPY requirements.txt .
 # libatomic1: required by Playwright's bundled Node driver (missing from slim).
 # Playwright pulls the exact Chromium runtime libraries it needs (--with-deps);
 # Noto CJK keeps Japanese text renderable in the browser tier.
+# apt-get upgrade: pick up Debian security fixes at build time (e.g. libbrotli,
+# CVE-2026-111497). No standalone Python brotli package is installed, so
+# httpx never asks sites for Brotli; curl_cffi bundles a patched decoder.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends gosu tzdata fonts-noto-cjk libatomic1 \
     && pip install --no-cache-dir -r requirements.txt \
     && playwright install --with-deps chromium \

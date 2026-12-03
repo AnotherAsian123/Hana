@@ -48,6 +48,9 @@ class Provider:
     geo_markers: tuple[str, ...] = ()
     #: CSS selector the browser tier waits for
     wait_selector: Optional[str] = None
+    #: substrings a genuine search page contains (results or "no results");
+    #: anything else is treated as a wall and the ladder escalates
+    search_expect: tuple[str, ...] = ()
 
     def __init__(self, fetcher: Fetcher, settings: Optional["ProvidersConfig"] = None):
         self.fetcher = fetcher
@@ -100,7 +103,8 @@ class Provider:
             self.name, search_url,
             challenge_markers=self.challenge_markers,
             geo_markers=self.geo_markers,
-            headers=self.request_headers())
+            headers=self.request_headers(),
+            expect=self.search_expect)
         if verdict is not Verdict.SUCCESS:
             return ProviderResult(verdict=verdict, canonical_id=cid.value,
                                   error=f"search {verdict.value}", tier=tier)
