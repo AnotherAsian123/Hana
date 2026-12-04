@@ -171,7 +171,17 @@ class ScanRequest(BaseModel):
 @app.get("/health")
 async def health() -> dict:
     s = _state.get("scraper")
-    return {"status": "ok", "version": __version__, "count": s.db.count() if s else 0}
+    out = {"status": "ok", "version": __version__, "count": s.db.count() if s else 0}
+    if s:   # which optional keys/services this container actually received
+        cfg = s.cfg
+        out["configured"] = {
+            "stashdb": bool(cfg.people.stashdb_api_key),
+            "theporndb": bool(cfg.providers.tpdb_token),
+            "flaresolverr": bool(cfg.net.flaresolverr_url),
+            "dmm_api": bool(cfg.providers.dmm_api_id),
+            "llm": cfg.translate.llm_base_url if cfg.translate.enabled else None,
+        }
+    return out
 
 
 @app.get("/v1/ids")
