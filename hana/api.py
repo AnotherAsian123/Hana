@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .config import Config, load
-from .models import has_cjk
+from .models import has_cjk, tidy_name
 from .providers import available_providers, get_provider_class
 from .scraper import Scraper
 from .people import image_id
@@ -107,7 +107,7 @@ def _public(rec: dict, request: Request) -> dict:
         from .people import name_key
         rec["people"] = [{"person_id": p["person_id"], "role": p["role"],
                           "name": p.get("name_ja") or p.get("credited") or p.get("name_en"),
-                          "name_en": p.get("name_en"), "credited": p.get("credited"),
+                          "name_en": tidy_name(p.get("name_en")), "credited": p.get("credited"),
                           # set when this release used an older/other stage name
                           "credited_as": p.get("credited") if p.get("credited") and
                           name_key(p["credited"]) not in {name_key(p.get("name_ja") or ""),
@@ -116,6 +116,8 @@ def _public(rec: dict, request: Request) -> dict:
                          for p in linked]
     # convenience flat lists for simple clients
     rec["genres_en"] = [g.get("en") or g.get("original") for g in rec.get("genres") or []]
+    for p in rec.get("people") or []:    # unlinked credits straight from providers
+        p["name_en"] = tidy_name(p.get("name_en"))
     rec["actors_en"] = [p.get("name_en") or p.get("name") for p in rec.get("people") or []
                         if p.get("role", "actor") == "actor"]
     rec["title"] = rec.get("title_en") if rec.get("title_en") and not has_cjk(rec.get("title_en")) \
@@ -137,6 +139,7 @@ def _person_image_url(request: Request, person_id: str) -> Optional[str]:
 def _person_public(p: dict, request: Request, with_releases: bool = True) -> dict:
     s = _scraper()
     out = dict(p)
+    out["name_en"] = tidy_name(p.get("name_en"))
     out["images"] = [dict(i, id=image_id(i["url"]),
                           proxy_url=f"{_base(request)}/v1/people/{p['person_id']}/images/"
                                     f"{image_id(i['url'])}.jpg") for i in p.get("images") or []]
@@ -294,7 +297,7 @@ async def find_people(request: Request, name: Optional[str] = None, q: Optional[
         pid = s.db.person_by_key(name_key(name) or "")
         if pid is None:      # a romanized display name (main name) is not a key
             ids = [i for i in s.db.search_people(name, limit)
-                   if (s.db.get_person(i) or {}).get("name_en") == name][:1]
+                   if ((s.db.get_person(i) or {}).get("name_en") or "").lower() == name.lower()][:1]
         else:
             ids = [pid]
     elif q:

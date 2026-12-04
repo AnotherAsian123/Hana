@@ -41,7 +41,7 @@ from urllib.parse import quote
 from .config import Config
 from .db import Database
 from .httpclient import HttpClient
-from .models import has_cjk
+from .models import has_cjk, tidy_name
 from .translate import plausible_name
 
 log = logging.getLogger("hana.people")
@@ -730,11 +730,12 @@ class PeopleService:
             latin = {a["name"] for a in person.get("aliases") or [] if a.get("lang") == "en"}
             en = person.get("name_en")
             if en and (en in latin or plausible_name(person["name_ja"], en)):
+                person["name_en"] = tidy_name(en)
                 return
             # main name chosen by the user/override; its English form was ours
             k = name_key(person["name_ja"])
             mine = next((a for a in person.get("aliases") or [] if name_key(a["name"]) == k), {})
-            person["name_en"] = mine.get("en") or mine.get("en_llm")
+            person["name_en"] = tidy_name(mine.get("en") or mine.get("en_llm"))
             return
         ja = [a for a in person.get("aliases") or [] if a.get("lang") == "ja"]
         releases = self.db.person_releases(person["person_id"])
@@ -774,6 +775,7 @@ class PeopleService:
             en += [a.get("en") or a.get("en_llm") for a in al if a.get("lang") == "ja"
                    and (a.get("en") or a.get("en_llm"))]
             person["name_en"] = en[0] if en else None
+        person["name_en"] = tidy_name(person.get("name_en"))
 
     # ---- user actions ---------------------------------------------------
 
@@ -785,6 +787,7 @@ class PeopleService:
             self._add_alias(person, name_ja, "ja" if has_cjk(name_ja) else "en", "user", en=name_en)
             person["name_ja"] = name_ja
         if name_en:
+            name_en = tidy_name(name_en)
             self._add_alias(person, name_en, "en", "user")
             person["name_en"] = name_en
         person["locked"] = True

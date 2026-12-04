@@ -1017,6 +1017,28 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(s.db.get_person(pid)["name_en"], "Yuika Onosaka")
         run(s.close())
 
+    def test_names_capitalised(self):
+        from hana.models import tidy_name
+        self.assertEqual(tidy_name("Miyagi rie"), "Miyagi Rie")
+        self.assertEqual(tidy_name("miru"), "Miru")
+        self.assertEqual(tidy_name("AIKA"), "AIKA")
+        self.assertEqual(tidy_name("yu-ri Kanda"), "Yu-Ri Kanda")
+        self.assertEqual(tidy_name("宮城りえ"), "宮城りえ")
+        # a provider's lower-case English name is tidied on the person
+        s = self._scraper(answers={"新作": "New Work", "宮城りえ": "Rie Miyagi"})
+        s._providers = [self._provider({"ABC-004": [
+            {"name": "Miyagi rie", "name_en": "Miyagi rie", "role": "actor", "_provider": "javbus"}]})]
+        run(s.scrape("ABC-004"))
+        p = s.db.get_person(s.db.release_people("ABC-004")[0]["person_id"])
+        self.assertEqual(p["name_en"], "Miyagi Rie")
+        # and records stored before the fix are picked up by the sweep
+        p["name_en"] = "Miyagi rie"
+        s.db.save_person(p, s.people._keys_of(p))
+        self.assertEqual(s.db.people_without_english(), [p["person_id"]])
+        run(s.people.romanize_missing())
+        self.assertEqual(s.db.get_person(p["person_id"])["name_en"], "Miyagi Rie")
+        run(s.close())
+
     def test_start_085_two_credits_one_person(self):
         """JavBus credits 本庄鈴（中谷凛）, ThePornDB credits Suzu Honjo:
         previously two cast members ("Honjo Nakatani Rin" + "Suzu Honjo")."""

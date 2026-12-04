@@ -539,13 +539,13 @@ class Database:
     def people_without_english(self, limit: int = 200) -> list[str]:
         """People shown in Japanese, or whose English name is not a reading
         of their Japanese one (an LLM translation such as "Is Itchy")."""
-        from .models import has_cjk
+        from .models import has_cjk, tidy_name
         from .translate import plausible_name
         rows = self._conn().execute("SELECT person_id, name_ja, name_en, aliases_json FROM people")
         out = []
         for r in rows:
             en, ja = r["name_en"], r["name_ja"]
-            if not en or has_cjk(en):
+            if not en or has_cjk(en) or tidy_name(en) != en:
                 out.append(r["person_id"])
             elif ja and not plausible_name(ja, en):
                 # a latin alias from a provider/ThePornDB/the user is trusted as-is

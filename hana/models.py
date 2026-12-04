@@ -168,3 +168,14 @@ class ProviderResult:
     @property
     def ok(self) -> bool:
         return self.verdict is Verdict.SUCCESS and self.record is not None
+
+
+def tidy_name(name: Optional[str]) -> Optional[str]:
+    """Capitalize all-lowercase words of a latin name ("Miyagi rie" ->
+    "Miyagi Rie", "miru" -> "Miru"). Styled capitals (AIKA, McKenzie) and
+    Japanese names are left alone."""
+    if not name or has_cjk(name):
+        return name
+    return " ".join("-".join(p[:1].upper() + p[1:] if p.islower() else p for p in w.split("-"))
+                    for w in name.split())
+
