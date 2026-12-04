@@ -3,6 +3,14 @@
     "guid": "3c1b7a2e-9d4f-4c6a-8b3e-1f5d2a9c7e01",
     "versions": [
       {
+        "version": "0.2.3.0",
+        "changelog": "Plugin: 'Hana: search again' image source to re-run the image search",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/AnotherAsian123/Hana/releases/download/plugin-v0.2.3.0/hana_0.2.3.0.zip",
+        "checksum": "51aa9516bed898aff68e0fa90e210f9c",
+        "timestamp": "2026-12-04T15:59:05Z"
+      },
+      {
         "version": "0.2.2.0",
         "changelog": "Plugin release: create manifest branch from the checkout (SHA-256 repo)",
         "targetAbi": "10.11.0.0",
