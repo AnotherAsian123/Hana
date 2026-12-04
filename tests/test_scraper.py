@@ -692,6 +692,47 @@ class TestTranslator(unittest.TestCase):
         self.assertIsNone(clean_name_reply("瀧本雫葉"))
         self.assertIsNone(clean_name_reply("Sure! The romanized name of this actress is X, a star"))
 
+    def test_name_translated_by_meaning_is_rejected(self):
+        """小野坂ゆいか came back as "Is Itchy" (ゆいか read as かゆい, itchy).
+        The kana must appear in the romanization; a guided retry fixes it."""
+        bodies = []
+
+        def handler(request):
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": "m"}]})
+            body = json.loads(request.content)
+            bodies.append(body["messages"][-1]["content"])
+            text = "Yuika Onosaka" if "Yuika" in bodies[-1] else "Is Itchy"
+            return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+        t = make_translator(self.cfg, self.db, httpx.MockTransport(handler))
+        self.assertEqual(run(t.translate("小野坂ゆいか", "ja", "name")), "Yuika Onosaka")
+        self.assertIn("ゆいか = Yuika", bodies[-1])            # retry carried the reading
+        # a bad answer cached by an older version is not served again
+        self.db.put_translation("小野坂ゆいか", "name:ja", "Is Itchy", "en", "llm")
+        self.assertEqual(run(t.translate("小野坂ゆいか", "ja", "name")), "Yuika Onosaka")
+
+    def test_name_composed_when_model_keeps_translating(self):
+        def handler(request):
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": "m"}]})
+            prompt = json.loads(request.content)["messages"][-1]["content"]
+            text = "Onosaka" if prompt.endswith("\n\n小野坂") else "Is Itchy"
+            return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+        t = make_translator(self.cfg, self.db, httpx.MockTransport(handler))
+        self.assertEqual(run(t.translate("小野坂ゆいか", "ja", "name")), "Yuika Onosaka")
+
+    def test_romaji_checks(self):
+        from hana.romaji import kana_to_romaji, matches_reading
+        from hana.translate import plausible_name
+        self.assertEqual(kana_to_romaji("まっちゃ"), "matcha")
+        self.assertEqual(kana_to_romaji("しょうこ"), "shouko")
+        self.assertTrue(plausible_name("楓ふうあ", "Fua Kaede"))
+        self.assertTrue(plausible_name("ゆうり", "Yūri"))
+        self.assertTrue(plausible_name("瀧本雫葉", "Shizuha Takimoto"))
+        self.assertFalse(plausible_name("瀧本雫葉", "Drop Leaf Takimoto"))   # meaning, not sound
+        self.assertTrue(plausible_name("メロディー・雛・マークス", "Melody Hina Marks"))
+        self.assertFalse(matches_reading("小野坂ゆいか", "Is Itchy"))
+
     def test_llm_down_returns_none(self):
         def boom(request):
             raise httpx.ConnectError("down")
@@ -956,6 +997,24 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(run(s.people.romanize_missing()), 1)
         self.assertEqual(s.db.get_person(pid)["name_en"], "Shizuha Takimoto")
         self.assertEqual(s.db.people_without_english(), [])
+        run(s.close())
+
+    def test_meaning_translation_healed_on_people(self):
+        """People stored with "Is Itchy" before the check existed are found
+        by the romanize sweep and fixed."""
+        s = self._scraper(answers={"新作": "New Work", "小野坂ゆいか": "Yuika Onosaka"})
+        s._providers = [self._provider({"ABC-002": [
+            {"name": "小野坂ゆいか", "role": "actor", "_provider": "javdb"}]})]
+        run(s.scrape("ABC-002"))
+        pid = s.db.release_people("ABC-002")[0]["person_id"]
+        p = s.db.get_person(pid)
+        for a in p["aliases"]:
+            a["en_llm"] = "Is Itchy"
+        p["name_en"] = "Is Itchy"
+        s.db.save_person(p, s.people._keys_of(p))
+        self.assertEqual(s.db.people_without_english(), [pid])
+        self.assertEqual(run(s.people.romanize_missing()), 1)
+        self.assertEqual(s.db.get_person(pid)["name_en"], "Yuika Onosaka")
         run(s.close())
 
     def test_start_085_two_credits_one_person(self):

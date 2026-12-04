@@ -298,7 +298,7 @@ Fix a grouping or pick a different main name in `people_aliases.yaml`
 | POST | `/v1/people/{pid}/primary` | pin the main name |
 | POST | `/v1/people/merge` | group people manually |
 | POST | `/v1/people/{pid}/refresh` | redo photo / alias lookups for one person |
-| POST | `/v1/maintenance` | `{"retranslate": true}` re-apply translations + genre renames to every release; `{"refresh_people": true}` redo every person's lookups; `{"romanize_names": true}` retry English names for anyone still shown in Japanese (also runs automatically with the translation backfill) |
+| POST | `/v1/maintenance` | `{"retranslate": true}` re-apply translations + genre renames to every release; `{"refresh_people": true}` redo every person's lookups; `{"romanize_names": true}` retry English names for anyone still shown in Japanese, or whose English name isn't a reading of the Japanese one (also runs automatically with the translation backfill) |
 | POST | `/v1/scrape` | `{"id": "SSNI-672-4K", "force": false, "providers": ["javbus"]}` |
 | POST | `/v1/scan` | `{"dir": "/library"}` — background bulk scrape |
 | GET | `/v1/translate/health` | LocalAI status + sample translation |

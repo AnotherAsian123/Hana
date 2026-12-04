@@ -35,6 +35,7 @@ from typing import Any, Optional
 
 import httpx
 
+from . import romaji
 from .config import Config, TranslateConfig, resolve_path
 from .db import Database
 from .models import has_cjk, text_hash
@@ -410,10 +411,12 @@ class Translator:
             return text
         key = f"{kind}:{lang}"
         cached = self._cache_get(text, key)
-        if cached:
+        if cached and (kind != "name" or plausible_name(text, cached)):
             return cached
         if not self.llm_enabled:
             return None
+        if kind == "name":
+            return await self._romanize_name(text, key, hint)
         if kind == "genre_single":
             instructions = PROMPTS["genre"].replace(
                 "Reply with ONLY a JSON object mapping each input tag to its English name.",
@@ -423,13 +426,9 @@ class Translator:
         body = text if not hint else f"{text}\n(reading: {hint})"
         limit = {"title": 160, "name": 32, "studio": 48, "genre_single": 24}.get(kind)
         out = await self._chat(instructions, body, max_tokens=limit)
-        if kind == "name":
-            out = clean_name_reply(out or "")
         if not out or has_cjk(out):
             out = await self._chat(instructions + " The answer MUST be written in English "
                                    "(Latin letters) only.", body, max_tokens=limit)
-            if kind == "name":
-                out = clean_name_reply(out or "")
         if not out or has_cjk(out):
             return None
         if kind != "overview":
@@ -438,6 +437,58 @@ class Translator:
             return None
         self._cache_put(text, key, out, "llm")
         return out
+
+
+    async def _romanize_name(self, text: str, key: str, hint: Optional[str]) -> Optional[str]:
+        """Romanize a name by sound, never by meaning. Each answer is checked
+        against the name's kana (小野坂ゆいか must contain "yuika"; the model
+        once read ゆいか as かゆい and answered "Is Itchy")."""
+        instructions = PROMPTS["name"]
+        body = text if not hint else f"{text}\n(reading: {hint})"
+        out = clean_name_reply(await self._chat(instructions, body, max_tokens=32) or "")
+        if not plausible_name(text, out):
+            if out:
+                log.info("rejected romanization %r for %s", out, text)
+            guide = romaji.reading_hint(text)
+            strict = instructions + (" Romanize by SOUND only - never translate the meaning. "
+                                     "Answer in Latin letters only.")
+            body2 = f"{text}\n(reading: {hint or guide})" if (hint or guide) else text
+            out = clean_name_reply(await self._chat(strict, body2, max_tokens=32) or "")
+        if not plausible_name(text, out):
+            if out:
+                log.info("rejected romanization %r for %s", out, text)
+            out = await self._compose_name(text)
+        if not out:
+            return None
+        self._cache_put(text, key, out, "llm")
+        return out
+
+    async def _compose_name(self, text: str) -> Optional[str]:
+        """Last resort for kanji family name + hiragana given name: the given
+        name is read straight from its kana, the model only does the family
+        name (``小野坂ゆいか`` -> ``Yuika Onosaka``)."""
+        parts = romaji.split_kanji_kana(text)
+        if not parts:
+            return None
+        family_ja, given_ja = parts
+        given = romaji.display(romaji.kana_to_romaji(given_ja))
+        ask = ("Give the standard romanized (Hepburn) READING of this Japanese family name, "
+               "one word, Latin letters only. Never translate its meaning. ")
+        family = clean_name_reply(await self._chat(ask, family_ja, max_tokens=16) or "")
+        if not family or len(family.split()) != 1 or not romaji.looks_like_romaji(family):
+            return None
+        return f"{given} {family}"
+
+
+def plausible_name(name_ja: str, en: Optional[str]) -> bool:
+    """Could ``en`` be a romanization (not a translation) of ``name_ja``?"""
+    if not en or has_cjk(en):
+        return False
+    if not romaji.matches_reading(name_ja, en):
+        return False
+    if re.search(r"[\u30a0-\u30ff]", name_ja):        # katakana: foreign stage names
+        return True
+    return all(romaji.looks_like_romaji(w) for w in re.split(r"[\s\-]+", en) if w)
 
 
 def pick_model(want: str, models: list[str]) -> str:

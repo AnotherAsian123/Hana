@@ -42,6 +42,7 @@ from .config import Config
 from .db import Database
 from .httpclient import HttpClient
 from .models import has_cjk
+from .translate import plausible_name
 
 log = logging.getLogger("hana.people")
 
@@ -514,6 +515,7 @@ class PeopleService:
             person = self.db.get_person(pid)
             if person is None:
                 continue
+            self._sanitize(person)
             await self._romanize(person)
             await self._choose_primary(person)
             if person.get("name_en") and not has_cjk(person["name_en"]):
@@ -649,12 +651,16 @@ class PeopleService:
         """Drop garbled provider romanizations (also heals records stored
         before they were validated)."""
         tpdb = person.get("tpdb_name")
-        checks = [tpdb] + [a.get("en_llm") for a in person.get("aliases") or []]
         for a in person.get("aliases") or []:
+            if a.get("lang") == "ja" and a.get("en_llm") and not plausible_name(a["name"], a["en_llm"]):
+                # the model translated instead of romanizing (ゆいか -> "Is Itchy")
+                log.info("people: dropping LLM romanization %r for %s", a["en_llm"], a["name"])
+                a.pop("en_llm")
             if a.get("lang") == "ja" and a.get("en") and not plausible_romanization(
                     a["en"], a.get("en_llm"), tpdb):
                 log.info("people: dropping implausible romanization %r for %s", a["en"], a["name"])
                 a.pop("en")
+        checks = [tpdb] + [a.get("en_llm") for a in person.get("aliases") or []]
         keep = []
         for a in person.get("aliases") or []:
             if a.get("lang") == "en" and a.get("source") not in ("theporndb", "user", "override") \
@@ -666,6 +672,14 @@ class PeopleService:
 
     async def _choose_primary(self, person: dict) -> None:
         if person.get("locked") and person.get("name_ja"):
+            latin = {a["name"] for a in person.get("aliases") or [] if a.get("lang") == "en"}
+            en = person.get("name_en")
+            if en and (en in latin or plausible_name(person["name_ja"], en)):
+                return
+            # main name chosen by the user/override; its English form was ours
+            k = name_key(person["name_ja"])
+            mine = next((a for a in person.get("aliases") or [] if name_key(a["name"]) == k), {})
+            person["name_en"] = mine.get("en") or mine.get("en_llm")
             return
         ja = [a for a in person.get("aliases") or [] if a.get("lang") == "ja"]
         releases = self.db.person_releases(person["person_id"])
