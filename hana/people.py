@@ -556,43 +556,98 @@ class PeopleService:
                 self._merge_into(person, other)
         return person
 
-    _STASH_QUERY = ("query($t: String!) { searchPerformer(term: $t, limit: 8) "
-                    "{ id name disambiguation aliases images { url width height } } }")
+    _STASH_FIELDS = "id name disambiguation aliases country deleted images { url width height }"
+    _STASH_QUERIES = (
+        ("searchPerformer", "query($t: String!) { searchPerformer(term: $t, limit: 10) { %s } }"),
+        ("searchPerformers",
+         "query($t: String!) { searchPerformers(term: $t, per_page: 10) { performers { %s } } }"),
+    )
+
+    async def stashdb_search(self, term: str) -> dict:
+        """One StashDB performer search. Returns {status, hits, error}."""
+        headers = {"ApiKey": self.cfg.people.stashdb_api_key, "Content-Type": "application/json",
+                   "Accept": "application/json"}
+        last: dict = {"status": None, "hits": [], "error": None}
+        for field, q in self._STASH_QUERIES:
+            try:
+                r = await self.http.post("stashdb", self.cfg.people.stashdb_url, headers=headers,
+                                         json={"query": q % self._STASH_FIELDS, "variables": {"t": term}})
+            except Exception as exc:
+                return {"status": None, "hits": [], "error": f"{type(exc).__name__}: {exc}"}
+            last = {"status": r.status_code, "hits": [], "error": None}
+            if r.status_code != 200:
+                last["error"] = r.text[:300]
+                return last                       # auth / Cloudflare: the other query won't help
+            try:
+                data = r.json()
+            except ValueError:
+                last["error"] = "not JSON: " + r.text[:200]
+                return last
+            if data.get("errors"):
+                last["error"] = str(data["errors"][:1])[:300]
+                continue                          # schema changed: try the other query
+            res = (data.get("data") or {}).get(field)
+            if isinstance(res, dict):
+                res = res.get("performers")
+            last["hits"] = [h for h in res or [] if isinstance(h, dict) and not h.get("deleted")]
+            return last
+        return last
+
+    def _stash_match(self, person: dict, hit: dict) -> Optional[str]:
+        """Why ``hit`` is this person (or None). A shared credited name is
+        proof; a shared romanization also needs the hit to be Japanese."""
+        names = [c for c in [hit.get("name"), *(hit.get("aliases") or [])] if isinstance(c, str) and c.strip()]
+        keys = {name_key(c) for c in names} - {None}
+        if keys & self._keys_of(person):
+            return "name"
+        roman = set()
+        for a in person.get("aliases") or []:
+            for n in (a.get("en"), a.get("en_llm"), a["name"] if a.get("lang") == "en" else None):
+                k = name_key(n or "")
+                if k:
+                    roman.add(k)
+        for n in (person.get("name_en"), person.get("tpdb_name")):
+            k = name_key(n or "")
+            if k:
+                roman.add(k)
+        japanese = (hit.get("country") or "").upper() in ("JP", "JAPAN") or any(has_cjk(c) for c in names) \
+            or "jav" in (hit.get("disambiguation") or "").lower()
+        if keys & roman and japanese:
+            return "romanized"
+        return None
+
+    def _stash_terms(self, person: dict) -> list[str]:
+        """Japanese names first, then romanizations (StashDB names JAV
+        performers in romaji; Japanese only appears as an alias, if at all)."""
+        al = person.get("aliases") or []
+        terms = [person.get("name_ja")] + [a["name"] for a in al if a.get("lang") == "ja"]
+        terms += [person.get("name_en"), person.get("tpdb_name")]
+        terms += [a.get("en") or a.get("en_llm") for a in al] + [a["name"] for a in al if a.get("lang") == "en"]
+        return [t for t in dict.fromkeys(t.strip() for t in terms if t and t.strip())][:6]
 
     async def _enrich_stashdb(self, person: dict) -> None:
         """StashDB: community performer database — several photos and an
-        alias list per performer. Matched on any known name."""
-        mine = self._keys_of(person)
-        names = [a["name"] for a in person.get("aliases") or []][:4]
-        headers = {"ApiKey": self.cfg.people.stashdb_api_key, "Content-Type": "application/json",
-                   "Accept": "application/json"}
-        for n in names:
-            try:
-                r = await self.http.post("stashdb", self.cfg.people.stashdb_url, headers=headers,
-                                         json={"query": self._STASH_QUERY, "variables": {"t": n}})
-                if r.status_code != 200:
-                    log.info("StashDB HTTP %s for %s", r.status_code, n)
-                    continue
-                data = r.json()
-            except Exception as exc:
-                log.info("StashDB lookup failed for %s: %s", n, exc)
+        alias list per performer."""
+        for term in self._stash_terms(person):
+            res = await self.stashdb_search(term)
+            if res["error"] or res["status"] != 200:
+                log.warning("StashDB search %r: HTTP %s %s", term, res["status"], res["error"])
+                if res["status"] in (401, 403) or res["status"] is None:
+                    return
                 continue
-            if data.get("errors"):
-                log.info("StashDB error for %s: %s", n, data["errors"][:1])
-                continue
-            hits = ((data.get("data") or {}).get("searchPerformer")) or []
-            for it in hits if isinstance(hits, list) else []:
-                cand = [c for c in [it.get("name"), *(it.get("aliases") or [])]
-                        if isinstance(c, str) and c.strip()]
-                if not ({name_key(c) for c in cand} & mine):
+            for hit in res["hits"]:
+                if not self._stash_match(person, hit):
                     continue
-                for c in cand:
-                    self._add_alias(person, c, "ja" if has_cjk(c) else "en", "stashdb")
+                for c in [hit.get("name"), *(hit.get("aliases") or [])]:
+                    if isinstance(c, str) and c.strip():
+                        self._add_alias(person, c, "ja" if has_cjk(c) else "en", "stashdb")
                 imgs = [{"url": i["url"], "source": "stashdb", "width": i.get("width"),
                          "height": i.get("height")}
-                        for i in it.get("images") or [] if isinstance(i, dict) and i.get("url")]
+                        for i in hit.get("images") or [] if isinstance(i, dict) and i.get("url")]
                 self._add_images(person, imgs)
+                log.info("StashDB: %s -> %s (%d photos)", term, hit.get("name"), len(imgs))
                 return
+        log.info("StashDB: no match for %s", person.get("name_ja") or person.get("name_en"))
 
     async def _enrich_tpdb(self, person: dict) -> None:
         names = [a.get("en") or a["name"] for a in person.get("aliases") or []]

@@ -303,6 +303,7 @@ Fix a grouping or pick a different main name in `people_aliases.yaml`
 | POST | `/v1/scan` | `{"dir": "/library"}` — background bulk scrape |
 | GET | `/v1/translate/health` | LocalAI status + sample translation |
 | GET | `/v1/translate/name?text=瀧本雫葉` | romanize one name and show the model's raw reply |
+| GET | `/v1/debug/stashdb?name=Yui Tenma` | StashDB search results for a person's names, and whether each hit is accepted |
 | GET | `/v1/debug/{provider}/{id}` | run one provider, show parsed record |
 | GET | `/v1/stats` | anti-bot tier counters, translation stats, scan jobs |
 | GET | `/images/{file}` | poster / fanart |

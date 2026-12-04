@@ -11,6 +11,7 @@
   GET  /v1/translate/health             LocalAI reachability, model, sample translation
   GET  /v1/translate/name?text=         romanize one name, with the model's raw reply
   GET  /v1/debug/{provider}/{id}        run one provider, return its parsed record
+  GET  /v1/debug/stashdb?name=          StashDB search results and whether each hit matches
   GET  /v1/stats                        anti-bot tier counters, translation stats, jobs
   GET  /images/{filename}               poster / fanart files
 """
@@ -476,6 +477,36 @@ async def translate_name(text: str = Query(..., min_length=1)) -> dict:
     tr = _scraper().translator
     out = await tr.translate(text, "ja", "name")
     return {"input": text, "romanized": out, "last_reply": tr.last_reply}
+
+
+@app.get("/v1/debug/stashdb")
+async def debug_stashdb(name: Optional[str] = None, person_id: Optional[str] = None) -> dict:
+    """What StashDB returns for a name (or for each search term of a known
+    person) and whether Hana accepts each hit."""
+    s = _scraper()
+    if s.people is None:
+        raise HTTPException(status_code=400, detail="people disabled")
+    if not s.cfg.people.stashdb_api_key:
+        return {"error": "HANA_STASHDB_API_KEY is not set in this container"}
+    person = s.db.get_person(person_id) if person_id else None
+    if person_id and person is None:
+        raise HTTPException(status_code=404, detail="no such person")
+    if person is None and name:
+        pids = s.db.search_people(name, 1)
+        person = s.db.get_person(pids[0]) if pids else None
+    terms = s.people._stash_terms(person) if person else [name] if name else []
+    if not terms:
+        raise HTTPException(status_code=400, detail="give ?name= or ?person_id=")
+    out = []
+    for t in terms:
+        res = await s.people.stashdb_search(t)
+        out.append({"term": t, "status": res["status"], "error": res["error"], "hits": [
+            {"name": h.get("name"), "aliases": h.get("aliases"), "country": h.get("country"),
+             "disambiguation": h.get("disambiguation"), "photos": len(h.get("images") or []),
+             "match": s.people._stash_match(person, h) if person else None}
+            for h in res["hits"]]})
+    return {"person": {k: person.get(k) for k in ("person_id", "name_ja", "name_en")} if person else None,
+            "searches": out}
 
 
 @app.get("/v1/debug/{provider}/{release_id}")

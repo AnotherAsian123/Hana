@@ -1237,6 +1237,73 @@ class TestPeople(unittest.TestCase):
         self.assertIn("searchPerformer", sent["body"]["query"])
         run(s.close())
 
+    def test_stashdb_romaji_only_performer(self):
+        """StashDB often has no Japanese alias: the Japanese search finds
+        nothing, the romanized search finds a JP performer -> accepted. A
+        same-named non-Japanese performer is not."""
+        s = self._scraper(answers={"新作": "New Work", "瀧本雫葉": "Shizuha Takimoto"})
+        s.cfg.people.stashdb_api_key = "key"
+        terms = []
+
+        class Resp:
+            status_code = 200
+
+            def __init__(self, hits):
+                self.hits = hits
+
+            def json(self):
+                return {"data": {"searchPerformer": self.hits}}
+
+        async def post(provider, url, headers=None, json=None, data=None):
+            t = json["variables"]["t"]
+            terms.append(t)
+            if t != "Shizuha Takimoto":
+                return Resp([])
+            return Resp([
+                {"id": "us", "name": "Shizuha Takimoto", "aliases": [], "country": "US",
+                 "images": [{"url": "https://cdn.stashdb.org/wrong.jpg"}]},
+                {"id": "jp", "name": "Shizuha Takimoto", "aliases": ["Shizuha"], "country": "JP",
+                 "images": [{"url": "https://cdn.stashdb.org/right.jpg", "width": 600, "height": 900}]}])
+        s.people.http = mock.Mock(post=post)
+        s._providers = [self._provider({"ABC-003": [{"name": "瀧本雫葉", "role": "actor"}]})]
+        run(s.scrape("ABC-003"))
+        p = s.db.get_person(s.db.release_people("ABC-003")[0]["person_id"])
+        self.assertEqual(terms[:2], ["瀧本雫葉", "Shizuha Takimoto"])
+        self.assertEqual([i["url"] for i in p["images"] if i["source"] == "stashdb"],
+                         ["https://cdn.stashdb.org/right.jpg"])
+        run(s.close())
+
+    def test_stashdb_debug_endpoint(self):
+        from fastapi.testclient import TestClient
+        import yaml
+        cfg = tmp_config()
+        cfg_path = os.path.join(os.path.dirname(cfg.storage.sqlite_path), "c.yaml")
+        with open(cfg_path, "w") as fh:
+            yaml.safe_dump({"storage": {"sqlite_path": cfg.storage.sqlite_path},
+                            "images": {"dir": cfg.images.dir},
+                            "translate": {"enabled": False},
+                            "people": {"gfriends": False},
+                            "providers": {"enabled": [], "use_browser": False}}, fh)
+        with mock.patch.dict(os.environ, {"HANA_CONFIG": cfg_path}):
+            from hana.api import app, _state
+            with TestClient(app) as client:
+                s = _state["scraper"]
+                s.cfg.people.stashdb_api_key = ""
+                self.assertIn("not set", client.get("/v1/debug/stashdb?name=x").json()["error"])
+                self.assertFalse(client.get("/health").json()["configured"]["stashdb"])
+                s.cfg.people.stashdb_api_key = "k"
+
+                class Resp:
+                    status_code = 403
+                    text = "<html>Just a moment...</html>"
+
+                async def post(*a, **k):
+                    return Resp()
+                s.people.http = mock.Mock(post=post)
+                out = client.get("/v1/debug/stashdb", params={"name": "Yui Tenma"}).json()
+                self.assertEqual(out["searches"][0]["status"], 403)
+                self.assertIn("Just a moment", out["searches"][0]["error"])
+
     def test_tpdb_performer_aliases_link_records(self):
         """ThePornDB performer search returns aliases -> two records merge."""
         s = self._scraper()
