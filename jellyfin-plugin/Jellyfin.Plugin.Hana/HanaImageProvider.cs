@@ -25,7 +25,14 @@ public class HanaImageProvider(IHttpClientFactory clients, ILogger<HanaImageProv
     public IEnumerable<ImageType> GetSupportedImages(BaseItem item) => [ImageType.Primary, ImageType.Backdrop, ImageType.Thumb];
 
     /// <inheritdoc />
-    public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
+    public Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
+    {
+        HanaSearchAgain.MarkMain(item);
+        return CollectAsync(item, cancellationToken);
+    }
+
+    /// <summary>Hana's stored poster / fanart options for a movie.</summary>
+    internal async Task<IEnumerable<RemoteImageInfo>> CollectAsync(BaseItem item, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration;
         if (config is null || string.IsNullOrWhiteSpace(config.ScraperBaseUrl))

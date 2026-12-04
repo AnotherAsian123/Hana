@@ -51,7 +51,14 @@ public class HanaPersonImageProvider(IHttpClientFactory clients, ILogger<HanaPer
     public IEnumerable<ImageType> GetSupportedImages(BaseItem item) => [ImageType.Primary];
 
     /// <inheritdoc />
-    public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
+    public Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
+    {
+        HanaSearchAgain.MarkMain(item);
+        return CollectAsync(item, cancellationToken);
+    }
+
+    /// <summary>Hana's stored photos for a person.</summary>
+    internal async Task<IEnumerable<RemoteImageInfo>> CollectAsync(BaseItem item, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration;
         if (config is null || string.IsNullOrWhiteSpace(config.ScraperBaseUrl))

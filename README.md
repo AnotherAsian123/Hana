@@ -232,6 +232,12 @@ choice Hana's own default as well (so it survives that), use
 `POST /v1/releases/{id}/images/select {"candidate_id": N}` — the ids are in
 `GET /v1/releases/{id}/candidates`.
 
+**Search again.** In that search dialog, set **Source** to
+**Hana: search again** (films and actresses): Hana re-queries every source
+(and, for actresses, every photo database) and shows the fresh results. It
+can take up to a minute. With Source = *All* it stays idle, so opening the
+dialog stays fast.
+
 **Actresses: one person, every stage name.** Performers who changed agency
 appear under several names (e.g. 本庄鈴 / 中谷凛). Hana keeps one person per
 human and shows her best-known name everywhere:

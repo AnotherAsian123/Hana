@@ -292,6 +292,21 @@ public static class ScraperClient
         return res?.Results ?? new List<Release>();
     }
 
+    /// <summary>Re-run every photo lookup for a person (StashDB, ThePornDB, gfriends, ...).</summary>
+    public static async Task<bool> RefreshPersonAsync(HttpClient http, string baseUrl, string personId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var resp = await http.PostAsync($"{Root(baseUrl)}/v1/people/{Uri.EscapeDataString(personId)}/refresh", content, cancellationToken).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Force a re-scrape of an id.</summary>
     public static async Task<bool> ScrapeAsync(HttpClient http, string baseUrl, string id, CancellationToken cancellationToken)
     {
