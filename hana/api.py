@@ -12,6 +12,8 @@
   GET  /v1/translate/name?text=         romanize one name, with the model's raw reply
   GET  /v1/debug/{provider}/{id}        run one provider, return its parsed record
   GET  /v1/debug/stashdb?name=          StashDB search results and whether each hit matches
+  POST /v1/people/{pid}/aliases         {"add": [...], "remove": [...]} edit a person's names
+  GET  /people                          web page to manage actress names
   GET  /v1/stats                        anti-bot tier counters, translation stats, jobs
   GET  /images/{filename}               poster / fanart files
 """
@@ -21,11 +23,12 @@ import asyncio
 import contextlib
 import logging
 import os
+from pathlib import Path
 import re
 from typing import Optional
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel
 
 from . import __version__
@@ -152,8 +155,8 @@ def _person_public(p: dict, request: Request, with_releases: bool = True) -> dic
                     "id": f"lib-{row['release_id']}", "width": row.get("width"),
                     "height": row.get("height"),
                     "proxy_url": f"{base}/{os.path.basename(row['path'])}"})
-    out["also_known_as"] = [a["name"] for a in p.get("aliases") or []
-                            if a["name"] not in (p.get("name_ja"), p.get("name_en"))]
+    out["also_known_as"] = [a["name"] for a in p.get("aliases") or [] if not a.get("removed")
+                            and a["name"] not in (p.get("name_ja"), p.get("name_en"))]
     if with_releases:
         out["releases"] = s.db.person_releases(p["person_id"])
     return out
@@ -342,6 +345,35 @@ async def set_primary(person_id: str, req: PrimaryRequest, request: Request) -> 
     if p is None:
         raise HTTPException(status_code=404, detail="not found")
     return _person_public(p, request)
+
+
+class AliasRequest(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+@app.post("/v1/people/{person_id}/aliases")
+async def edit_aliases(person_id: str, req: AliasRequest, request: Request) -> dict:
+    """Add or remove names. A name already used by another person comes back
+    under ``conflicts`` (merge the two instead)."""
+    s = _scraper()
+    if s.people is None:
+        raise HTTPException(status_code=400, detail="people disabled")
+    p, conflicts = await s.people.edit_aliases(person_id, req.add, req.remove)
+    if p is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if any("error" in c for c in conflicts):
+        raise HTTPException(status_code=400, detail=conflicts[0]["error"])
+    return {**_person_public(p, request), "conflicts": conflicts}
+
+
+@app.get("/people", response_class=HTMLResponse, include_in_schema=False)
+async def people_page() -> HTMLResponse:
+    """Small page to fix actress names: aliases, main name, merges."""
+    return HTMLResponse(_PEOPLE_PAGE.read_text(encoding="utf-8"))
+
+
+_PEOPLE_PAGE = Path(__file__).with_name("people.html")
 
 
 class MergeRequest(BaseModel):

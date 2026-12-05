@@ -1484,6 +1484,31 @@ class TestApi(unittest.TestCase):
                 self.assertEqual(job["started"], ["retranslate"])
                 self.assertFalse(client.get("/v1/stats").json()["jobs"]["retranslate"]["running"])
 
+                # alias editing: link a bad Jellyfin name to her, refuse names owned by others
+                s.db.save_person({"person_id": "p2", "name_ja": "小野坂ゆいか", "name_en": "Yuika Onosaka",
+                                  "aliases": [{"name": "小野坂ゆいか", "lang": "ja", "en_llm": "Yuika Onosaka"}]},
+                                 ["ja:小野坂ゆいか"])
+                r = client.post("/v1/people/p2/aliases", json={"add": ["Is Itchy", "中谷凛"]}).json()
+                self.assertIn("Is Itchy", r["also_known_as"])
+                self.assertEqual([(c["name"], c["person_id"]) for c in r["conflicts"]], [("中谷凛", "p1")])
+                found = client.get("/v1/people", params={"name": "Is Itchy"}).json()["results"]
+                self.assertEqual(found[0]["person_id"], "p2")
+                self.assertEqual(found[0]["name_en"], "Yuika Onosaka")         # alias, not main name
+                hits = client.get("/v1/people", params={"q": "Onosaka Yuika"}).json()["results"]
+                self.assertEqual([h["person_id"] for h in hits], ["p2"])
+                # removing a name unlinks it and keeps it out of later lookups
+                r = client.post("/v1/people/p2/aliases", json={"remove": ["Is Itchy"]}).json()
+                self.assertNotIn("Is Itchy", r["also_known_as"])
+                self.assertEqual(client.get("/v1/people", params={"name": "Is Itchy"}).json()["results"], [])
+                p2 = s.db.get_person("p2")
+                s.people._add_alias(p2, "Is Itchy", "en", "javbus")              # a provider offers it again
+                self.assertNotIn("is itchy", " ".join(s.people._keys_of(p2)))
+                self.assertEqual(client.post("/v1/people/p2/aliases",
+                                             json={"remove": ["小野坂ゆいか"]}).status_code, 400)
+                page = client.get("/people")
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("Hana", page.text)
+
 
 if __name__ == "__main__":
     unittest.main()

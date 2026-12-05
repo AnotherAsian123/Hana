@@ -450,6 +450,10 @@ class Database:
                                    (key,)).fetchone()
         return row["person_id"] if row else None
 
+    def delete_person_key(self, key: str, person_id: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM person_keys WHERE key = ? AND person_id = ?", (key, person_id))
+
     def get_person(self, person_id: str) -> Optional[dict[str, Any]]:
         row = self._conn().execute("SELECT * FROM people WHERE person_id = ?",
                                    (person_id,)).fetchone()
@@ -550,7 +554,7 @@ class Database:
             elif ja and not plausible_name(ja, en):
                 # a latin alias from a provider/ThePornDB/the user is trusted as-is
                 latin = {a.get("name") for a in json.loads(r["aliases_json"] or "[]")
-                         if a.get("lang") == "en"}
+                         if a.get("lang") == "en" and not a.get("removed")}
                 if en not in latin:
                     out.append(r["person_id"])
         return out[:limit]
@@ -559,11 +563,15 @@ class Database:
         return [r["person_id"] for r in self._conn().execute("SELECT person_id FROM people")]
 
     def search_people(self, text: str, limit: int = 20) -> list[str]:
-        like = f"%{text}%"
+        # every word must appear (any order: "Onosaka Yuika" finds "Yuika Onosaka")
+        words = [w for w in (text or "").split() if w][:6] or [text or ""]
+        where = " AND ".join(["(name_ja LIKE ? OR name_en LIKE ? OR aliases_json LIKE ?)"] * len(words))
+        args: list = []
+        for w in words:
+            args += [f"%{w}%"] * 3
         c = self._conn()
         return [r["person_id"] for r in c.execute(
-            "SELECT person_id FROM people WHERE name_ja LIKE ? OR name_en LIKE ? "
-            "OR aliases_json LIKE ? LIMIT ?", (like, like, like, limit))]
+            f"SELECT person_id FROM people WHERE {where} LIMIT ?", (*args, limit))]
 
     def count(self) -> int:
         c = self._conn()

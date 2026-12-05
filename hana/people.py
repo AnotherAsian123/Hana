@@ -355,6 +355,12 @@ class PeopleService:
                 groups.remove(lg)
 
     @staticmethod
+    def _live(person: dict) -> list[dict]:
+        """Aliases in use (the user can remove one; it is kept, flagged, so
+        no later lookup adds it back)."""
+        return [a for a in person.get("aliases") or [] if not a.get("removed")]
+
+    @staticmethod
     def _add_alias(person: dict, name: str, lang: str, source: str, en: Optional[str] = None,
                    en_llm: Optional[str] = None):
         if not name:
@@ -383,7 +389,7 @@ class PeopleService:
         """Global lookup keys: every alias *as credited* (Japanese names and
         provider/user-supplied latin names), never LLM romanizations."""
         out = set()
-        for a in person.get("aliases") or []:
+        for a in self._live(person):
             k = name_key(a.get("name") or "")
             if k:
                 out.add(k)
@@ -398,6 +404,11 @@ class PeopleService:
         for a in other.get("aliases") or []:
             self._add_alias(keep, a["name"], a.get("lang", "ja"), a.get("source", "merge"), a.get("en"),
                             a.get("en_llm"))
+            if a.get("removed"):
+                k = name_key(a["name"])
+                for b in keep["aliases"]:
+                    if name_key(b["name"]) == k and b.get("source") != "user":
+                        b["removed"] = True
         self._add_images(keep, other.get("images") or [])
         keep["tpdb_id"] = keep.get("tpdb_id") or other.get("tpdb_id")
         if other.get("locked") and not keep.get("locked"):
@@ -536,7 +547,7 @@ class PeopleService:
                 # TPDB aliases may connect this person to another record
                 person = self._absorb_linked(person)
             if self.gfriends is not None:
-                for a in person.get("aliases") or []:
+                for a in self._live(person):
                     if a.get("lang") == "ja":
                         self._add_images(person, await self.gfriends.lookup(a["name"]))
             person["enriched_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -601,7 +612,7 @@ class PeopleService:
         if keys & self._keys_of(person):
             return "name"
         roman = set()
-        for a in person.get("aliases") or []:
+        for a in self._live(person):
             for n in (a.get("en"), a.get("en_llm"), a["name"] if a.get("lang") == "en" else None):
                 k = name_key(n or "")
                 if k:
@@ -619,7 +630,7 @@ class PeopleService:
     def _stash_terms(self, person: dict) -> list[str]:
         """Japanese names first, then romanizations (StashDB names JAV
         performers in romaji; Japanese only appears as an alias, if at all)."""
-        al = person.get("aliases") or []
+        al = self._live(person)
         terms = [person.get("name_ja")] + [a["name"] for a in al if a.get("lang") == "ja"]
         terms += [person.get("name_en"), person.get("tpdb_name")]
         terms += [a.get("en") or a.get("en_llm") for a in al] + [a["name"] for a in al if a.get("lang") == "en"]
@@ -650,7 +661,7 @@ class PeopleService:
         log.info("StashDB: no match for %s", person.get("name_ja") or person.get("name_en"))
 
     async def _enrich_tpdb(self, person: dict) -> None:
-        names = [a.get("en") or a["name"] for a in person.get("aliases") or []]
+        names = [a.get("en") or a["name"] for a in self._live(person)]
         names = [n for n in dict.fromkeys(names) if n and not has_cjk(n)]
         if not names:
             return
@@ -695,7 +706,7 @@ class PeopleService:
         """Our own romanization of every Japanese alias (``en_llm``, cached)."""
         if self.translator is None or not self.cfg.translate.names:
             return
-        for a in person.get("aliases") or []:
+        for a in self._live(person):
             if a.get("lang") == "ja" and not a.get("en_llm"):
                 en = await self.translator.translate(a["name"], "ja", "name")
                 if en:
@@ -718,7 +729,8 @@ class PeopleService:
         checks = [tpdb] + [a.get("en_llm") for a in person.get("aliases") or []]
         keep = []
         for a in person.get("aliases") or []:
-            if a.get("lang") == "en" and a.get("source") not in ("theporndb", "user", "override") \
+            if not a.get("removed") and a.get("lang") == "en" \
+                    and a.get("source") not in ("theporndb", "user", "override") \
                     and not plausible_romanization(a["name"], *checks):
                 log.info("people: dropping implausible alias %r", a["name"])
                 continue
@@ -727,17 +739,17 @@ class PeopleService:
 
     async def _choose_primary(self, person: dict) -> None:
         if person.get("locked") and person.get("name_ja"):
-            latin = {a["name"] for a in person.get("aliases") or [] if a.get("lang") == "en"}
+            latin = {a["name"] for a in self._live(person) if a.get("lang") == "en"}
             en = person.get("name_en")
             if en and (en in latin or plausible_name(person["name_ja"], en)):
                 person["name_en"] = tidy_name(en)
                 return
             # main name chosen by the user/override; its English form was ours
             k = name_key(person["name_ja"])
-            mine = next((a for a in person.get("aliases") or [] if name_key(a["name"]) == k), {})
+            mine = next((a for a in self._live(person) if name_key(a["name"]) == k), {})
             person["name_en"] = tidy_name(mine.get("en") or mine.get("en_llm"))
             return
-        ja = [a for a in person.get("aliases") or [] if a.get("lang") == "ja"]
+        ja = [a for a in self._live(person) if a.get("lang") == "ja"]
         releases = self.db.person_releases(person["person_id"])
         tpdb_key = name_key(person.get("tpdb_name") or "")
 
@@ -763,14 +775,14 @@ class PeopleService:
             else:
                 person["name_en"] = best.get("en") or best.get("en_llm") or person.get("tpdb_name")
         else:
-            en = [a for a in person.get("aliases") or [] if a.get("lang") == "en"]
+            en = [a for a in self._live(person) if a.get("lang") == "en"]
             person["name_ja"] = None
             person["name_en"] = person.get("tpdb_name") or (en[0]["name"] if en else person.get("name_en"))
         if not person.get("name_en") or has_cjk(person.get("name_en")):
             # main name not romanized (yet): any other English form beats
             # showing Japanese — a latin alias, else another stage name's
             # romanization; the next enrichment pass upgrades it
-            al = person.get("aliases") or []
+            al = self._live(person)
             en = [a["name"] for a in al if a.get("lang") == "en" and not has_cjk(a["name"])]
             en += [a.get("en") or a.get("en_llm") for a in al if a.get("lang") == "ja"
                    and (a.get("en") or a.get("en_llm"))]
@@ -793,6 +805,52 @@ class PeopleService:
         person["locked"] = True
         self.db.save_person(person, self._keys_of(person))
         return self.db.get_person(person_id)
+
+    async def edit_aliases(self, person_id: str, add: Iterable[str] = (),
+                           remove: Iterable[str] = ()) -> tuple[Optional[dict], list[dict]]:
+        """Add / remove names for a person by hand. A name that already
+        belongs to someone else is not moved: it is returned as a conflict
+        (merge the two people instead)."""
+        person = self.db.get_person(person_id)
+        if person is None:
+            return None, []
+        conflicts: list[dict] = []
+        for raw in add:
+            name = (raw or "").strip()
+            k = name_key(name)
+            if not k:
+                continue
+            owner = self.db.person_by_key(k)
+            if owner and owner != person_id:
+                other = self.db.get_person(owner) or {}
+                conflicts.append({"name": name, "person_id": owner,
+                                  "name_en": other.get("name_en"), "name_ja": other.get("name_ja")})
+                continue
+            existing = next((a for a in person.get("aliases") or [] if name_key(a["name"]) == k), None)
+            if existing:
+                existing.pop("removed", None)
+                existing["source"] = "user"
+            else:
+                person.setdefault("aliases", []).append(
+                    {"name": name, "lang": "ja" if has_cjk(name) else "en", "source": "user"})
+        dropped = []
+        for raw in remove:
+            k = name_key((raw or "").strip())
+            for a in person.get("aliases") or []:
+                if k and name_key(a["name"]) == k:
+                    a["removed"] = True
+                    dropped.append(k)
+        if not self._live(person):
+            return person, [{"error": "a person needs at least one name"}]
+        for k in dropped:
+            self.db.delete_person_key(k, person_id)
+        live = {name_key(a["name"]) for a in self._live(person)}
+        if person.get("locked") and name_key(person.get("name_ja") or "") not in live:
+            person["locked"] = False          # the chosen main name was removed
+        await self._romanize(person)
+        await self._choose_primary(person)
+        self.db.save_person(person, self._keys_of(person))
+        return self.db.get_person(person_id), conflicts
 
     def merge(self, person_ids: list[str], primary: Optional[str] = None) -> Optional[dict]:
         ids = [p for p in dict.fromkeys(person_ids) if self.db.get_person(p)]

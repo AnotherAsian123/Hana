@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hana · People</title>
+<style>
+  :root { color-scheme: dark; --bg:#101114; --panel:#1a1c21; --line:#2b2e36; --text:#e8e9ec;
+          --muted:#9a9fab; --accent:#e0b13c; --bad:#e06c6c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header h1 span { color:var(--accent); }
+  main { display:grid; grid-template-columns: 320px 1fr; min-height: calc(100vh - 56px); }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+  aside { border-right:1px solid var(--line); padding:14px; }
+  input, button { font:inherit; color:inherit; }
+  input[type=text] { width:100%; padding:8px 10px; background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+  button { padding:7px 12px; background:var(--panel); border:1px solid var(--line); border-radius:6px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#111; border-color:var(--accent); font-weight:600; }
+  button.link { background:none; border:none; padding:0 4px; color:var(--muted); }
+  button.link:hover { color:var(--bad); }
+  .results { margin-top:10px; display:flex; flex-direction:column; gap:4px; }
+  .hit { display:flex; gap:10px; align-items:center; padding:6px; border-radius:6px; cursor:pointer; }
+  .hit:hover, .hit.on { background:var(--panel); }
+  .hit img, .hit .ph { width:40px; height:52px; object-fit:cover; border-radius:4px; background:var(--line); flex:none; }
+  .hit small { color:var(--muted); display:block; }
+  section { padding:20px 24px; max-width:900px; }
+  .top { display:flex; gap:20px; align-items:flex-start; }
+  .top img { width:150px; aspect-ratio: 3/4; object-fit:cover; border-radius:8px; background:var(--line); }
+  .top h2 { margin:0 0 2px; font-size:24px; }
+  .muted { color:var(--muted); }
+  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:26px 0 8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { display:inline-flex; align-items:center; gap:2px; padding:4px 6px 4px 10px; background:var(--panel); border:1px solid var(--line); border-radius:999px; }
+  .chip small { color:var(--muted); margin-left:6px; }
+  .chip.removed { opacity:.6; } .chip.removed > span { text-decoration: line-through; }
+  .row { display:flex; gap:8px; margin-top:8px; }
+  .row input { flex:1; }
+  .note { margin-top:10px; padding:10px 12px; border-radius:6px; background:#2a2312; border:1px solid #5c4a17; }
+  .note.err { background:#2b1515; border-color:#6b2a2a; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap:8px; }
+  .grid img { width:100%; aspect-ratio:3/4; object-fit:cover; border-radius:6px; background:var(--line); }
+  ul.rel { margin:0; padding-left:18px; color:var(--muted); columns: 2; }
+  .empty { color:var(--muted); padding:40px 24px; }
+</style>
+</head>
+<body>
+<header><h1><span>Hana</span> · People</h1><span class="muted">fix actress names, aliases and duplicates</span></header>
+<main>
+  <aside>
+    <input id="q" type="text" placeholder="Search a name (any spelling)…" autocomplete="off">
+    <div id="results" class="results"></div>
+  </aside>
+  <div id="detail"><div class="empty">Search for an actress on the left.</div></div>
+</main>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let current = null, timer = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+  return data;
+}
+
+function photo(p) { return (p.images || [])[0]?.proxy_url || ""; }
+
+async function search() {
+  const q = $("#q").value.trim();
+  const box = $("#results");
+  if (!q) { box.innerHTML = ""; return; }
+  try {
+    const data = await api("v1/people?q=" + encodeURIComponent(q) + "&limit=30");
+    box.innerHTML = data.results.length ? data.results.map(p => `
+      <div class="hit ${current && current.person_id === p.person_id ? "on" : ""}" data-id="${esc(p.person_id)}">
+        ${photo(p) ? `<img loading="lazy" src="${esc(photo(p))}" alt="">` : `<div class="ph"></div>`}
+        <div>${esc(p.name_en || p.name_ja)}<small>${esc(p.name_ja || "")}</small></div>
+      </div>`).join("") : `<div class="muted">No one found.</div>`;
+    box.querySelectorAll(".hit").forEach(el => el.onclick = () => open(el.dataset.id));
+  } catch (e) { box.innerHTML = `<div class="note err">${esc(e.message)}</div>`; }
+}
+
+async function open(id, note) {
+  try { current = await api("v1/people/" + encodeURIComponent(id)); }
+  catch (e) { $("#detail").innerHTML = `<div class="note err">${esc(e.message)}</div>`; return; }
+  render(note);
+  document.querySelectorAll(".hit").forEach(el => el.classList.toggle("on", el.dataset.id === id));
+}
+
+function render(note = "") {
+  const p = current;
+  const live = (p.aliases || []).filter(a => !a.removed);
+  const removed = (p.aliases || []).filter(a => a.removed);
+  const romaji = a => a.en || a.en_llm;
+  $("#detail").innerHTML = `<section>
+    <div class="top">
+      ${photo(p) ? `<img src="${esc(photo(p))}" alt="">` : `<img alt="">`}
+      <div>
+        <h2>${esc(p.name_en || p.name_ja || p.person_id)}</h2>
+        <div class="muted">${esc(p.name_ja || "")}${p.locked ? " · main name set by hand" : ""}</div>
+        <div class="muted">${(p.releases || []).length} film(s) · id ${esc(p.person_id)}</div>
+      </div>
+    </div>
+    ${note}
+
+    <h3>Names she is known by</h3>
+    <div class="chips">${live.map(a => `<span class="chip" title="from ${esc(a.source)}">${esc(a.name)}
+        ${romaji(a) && romaji(a) !== a.name ? `<small>${esc(romaji(a))}</small>` : ""}
+        <button class="link" data-remove="${esc(a.name)}" title="Not her — remove this name">✕</button></span>`).join("")}</div>
+    <div class="row"><input id="alias" type="text" placeholder="Add a name, e.g. a former stage name or a misspelling Jellyfin shows">
+      <button class="primary" id="addAlias">Add name</button></div>
+
+    ${removed.length ? `<h3>Removed names</h3><div class="chips">${removed.map(a =>
+      `<span class="chip removed"><span>${esc(a.name)}</span><button class="link" data-restore="${esc(a.name)}" title="Restore">↺</button></span>`).join("")}</div>` : ""}
+
+    <h3>Main name</h3>
+    <div class="row"><input id="mainEn" type="text" value="${esc(p.name_en || "")}" placeholder="English (shown in Jellyfin)">
+      <input id="mainJa" type="text" value="${esc(p.name_ja || "")}" placeholder="Japanese"></div>
+    <div class="row"><button id="saveMain">Save main name</button>
+      <button id="refresh">Search photos again</button></div>
+
+    ${(p.images || []).length ? `<h3>Photos (${p.images.length})</h3><div class="grid">${p.images.slice(0, 24).map(i =>
+      `<img loading="lazy" src="${esc(i.proxy_url)}" title="${esc(i.source || "")}" alt="">`).join("")}</div>` : ""}
+
+    ${(p.releases || []).length ? `<h3>Films</h3><ul class="rel">${p.releases.slice(0, 60).map(r =>
+      `<li>${esc(r.release_id)}${r.credited ? " · " + esc(r.credited) : ""}</li>`).join("")}</ul>` : ""}
+  </section>`;
+
+  $("#addAlias").onclick = () => edit({add: [$("#alias").value]});
+  $("#alias").onkeydown = e => { if (e.key === "Enter") edit({add: [$("#alias").value]}); };
+  document.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => edit({remove: [b.dataset.remove]}));
+  document.querySelectorAll("[data-restore]").forEach(b => b.onclick = () => edit({add: [b.dataset.restore]}));
+  $("#saveMain").onclick = saveMain;
+  $("#refresh").onclick = refresh;
+  document.querySelectorAll("[data-merge]").forEach(b => b.onclick = () => merge(b.dataset.merge));
+}
+
+async function edit(body) {
+  if ((body.add || []).every(n => !n.trim()) && !(body.remove || []).length) return;
+  try {
+    const p = await api("v1/people/" + encodeURIComponent(current.person_id) + "/aliases", body);
+    current = p;
+    const notes = (p.conflicts || []).map(c => `<div class="note">“${esc(c.name)}” already belongs to
+      <b>${esc(c.name_en || c.name_ja || c.person_id)}</b>${c.name_ja && c.name_en ? " (" + esc(c.name_ja) + ")" : ""}.
+      If that is the same actress, <button class="primary" data-merge="${esc(c.person_id)}">Merge into this person</button></div>`).join("");
+    render(notes);
+    search();
+  } catch (e) { render(`<div class="note err">${esc(e.message)}</div>`); }
+}
+
+async function merge(otherId) {
+  try {
+    current = await api("v1/people/merge", {ids: [current.person_id, otherId], primary: current.person_id});
+    await open(current.person_id, `<div class="note">Merged. Refresh the films in Jellyfin to update their cast.</div>`);
+    search();
+  } catch (e) { render(`<div class="note err">${esc(e.message)}</div>`); }
+}
+
+async function saveMain() {
+  try {
+    await api("v1/people/" + encodeURIComponent(current.person_id) + "/primary",
+              {name_en: $("#mainEn").value.trim() || null, name_ja: $("#mainJa").value.trim() || null});
+    await open(current.person_id, `<div class="note">Saved. Refresh her films in Jellyfin to show the new name.</div>`);
+    search();
+  } catch (e) { render(`<div class="note err">${esc(e.message)}</div>`); }
+}
+
+async function refresh() {
+  $("#refresh").disabled = true; $("#refresh").textContent = "Searching…";
+  try {
+    await api("v1/people/" + encodeURIComponent(current.person_id) + "/refresh", {});
+    await open(current.person_id);
+  } catch (e) { render(`<div class="note err">${esc(e.message)}</div>`); }
+}
+
+$("#q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 250); });
+const pre = new URLSearchParams(location.search).get("q");
+if (pre) { $("#q").value = pre; search(); }
+</script>
+</body>
+</html>

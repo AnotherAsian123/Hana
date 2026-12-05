@@ -17,6 +17,12 @@
                         <div class="fieldDescription">e.g. http://192.168.1.10:8090 — the Unraid IP and the port published on the GluetunVPN container.</div>
                     </div>
                     <div class="inputContainer">
+                        <a id="HanaPeopleLink" is="emby-linkbutton" class="raised emby-button" target="_blank" rel="noopener" href="#">
+                            <span>Manage actress names</span>
+                        </a>
+                        <div class="fieldDescription">Opens Hana's People page: add or remove an actress's names (link a name Jellyfin shows to the right person), set her main name, merge duplicates. Refresh her films afterwards.</div>
+                    </div>
+                    <div class="inputContainer">
                         <input is="emby-input" type="number" id="TimeoutSeconds" min="10" max="900" label="Timeout (seconds)" />
                         <div class="fieldDescription">First-time scrapes query four providers and translate via LocalAI; 180 s is a safe default.</div>
                     </div>
@@ -60,6 +66,17 @@
                 var pluginId = "3c1b7a2e-9d4f-4c6a-8b3e-1f5d2a9c7e01";
                 var page = document.querySelector("#HanaConfigPage");
 
+                function setPeopleLink(base) {
+                    var link = page.querySelector("#HanaPeopleLink");
+                    base = (base || "").trim().replace(/\/+$/, "");
+                    link.href = base ? base + "/people" : "#";
+                    link.style.display = base ? "" : "none";
+                }
+
+                page.querySelector("#ScraperBaseUrl").addEventListener("change", function () {
+                    setPeopleLink(this.value);
+                });
+
                 page.addEventListener("pageshow", function () {
                     Dashboard.showLoadingMsg();
                     ApiClient.getPluginConfiguration(pluginId).then(function (config) {
@@ -70,6 +87,7 @@
                         page.querySelector("#PreferEnglishNames").checked = config.PreferEnglishNames !== false;
                         page.querySelector("#AddTags").checked = config.AddTags !== false;
                         page.querySelector("#OfficialRating").value = config.OfficialRating || "";
+                        setPeopleLink(config.ScraperBaseUrl);
                         Dashboard.hideLoadingMsg();
                     });
                 });

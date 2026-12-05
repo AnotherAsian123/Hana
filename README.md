@@ -271,8 +271,14 @@ re-runs the lookups for everyone. Photo choices also appear in the person's
 metadata downloaders / image fetchers for **People** (Dashboard → Libraries,
 or the server-wide Metadata settings), and move it to the top.
 
-Fix a grouping or pick a different main name in `people_aliases.yaml`
-(appdata), then restart Hana:
+**Managing names.** Open `http://<unraid-ip>:8091/people` (or **Manage
+actress names** in the plugin settings): search any spelling, then add or
+remove her names, set the main name, or merge two records that are the same
+actress. Adding a name Jellyfin shows (an old or wrong spelling) links that
+Jellyfin person to her; a removed name is never added back by later lookups.
+Refresh her films in Jellyfin afterwards.
+
+The same can be done in `people_aliases.yaml` (appdata), then restart Hana:
 
 ```yaml
 - primary: 本庄鈴
@@ -282,7 +288,8 @@ Fix a grouping or pick a different main name in `people_aliases.yaml`
 
 …or via the API: `GET /v1/people?name=中谷凛`,
 `POST /v1/people/{id}/primary {"name_ja": "...", "name_en": "..."}`,
-`POST /v1/people/merge {"ids": ["p…", "p…"], "primary": "p…"}`.
+`POST /v1/people/merge {"ids": ["p…", "p…"], "primary": "p…"}`,
+`POST /v1/people/{id}/aliases {"add": ["..."], "remove": ["..."]}`.
 
 ---
 
