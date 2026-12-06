@@ -336,14 +336,28 @@ class PrimaryRequest(BaseModel):
     name_en: Optional[str] = None
 
 
+def _retitle_later(background: BackgroundTasks, s, person_id: str) -> None:
+    """Her name changed: redo her films' English titles/plots so they spell
+    it the same way (cheap - only text containing her name is re-sent)."""
+    async def run():
+        for r in s.db.person_releases(person_id):
+            try:
+                await s.retranslate(r["release_id"])
+            except Exception:
+                log.exception("retitle %s", r["release_id"])
+    background.add_task(run)
+
+
 @app.post("/v1/people/{person_id}/primary")
-async def set_primary(person_id: str, req: PrimaryRequest, request: Request) -> dict:
+async def set_primary(person_id: str, req: PrimaryRequest, request: Request,
+                      background: BackgroundTasks) -> dict:
     s = _scraper()
     if s.people is None:
         raise HTTPException(status_code=400, detail="people disabled")
     p = s.people.set_primary(person_id, req.name_ja, req.name_en)
     if p is None:
         raise HTTPException(status_code=404, detail="not found")
+    _retitle_later(background, s, person_id)
     return _person_public(p, request)
 
 
@@ -353,7 +367,8 @@ class AliasRequest(BaseModel):
 
 
 @app.post("/v1/people/{person_id}/aliases")
-async def edit_aliases(person_id: str, req: AliasRequest, request: Request) -> dict:
+async def edit_aliases(person_id: str, req: AliasRequest, request: Request,
+                       background: BackgroundTasks) -> dict:
     """Add or remove names. A name already used by another person comes back
     under ``conflicts`` (merge the two instead)."""
     s = _scraper()
@@ -364,6 +379,7 @@ async def edit_aliases(person_id: str, req: AliasRequest, request: Request) -> d
         raise HTTPException(status_code=404, detail="not found")
     if any("error" in c for c in conflicts):
         raise HTTPException(status_code=400, detail=conflicts[0]["error"])
+    _retitle_later(background, s, person_id)
     return {**_person_public(p, request), "conflicts": conflicts}
 
 
@@ -382,13 +398,14 @@ class MergeRequest(BaseModel):
 
 
 @app.post("/v1/people/merge")
-async def merge_people(req: MergeRequest, request: Request) -> dict:
+async def merge_people(req: MergeRequest, request: Request, background: BackgroundTasks) -> dict:
     s = _scraper()
     if s.people is None:
         raise HTTPException(status_code=400, detail="people disabled")
     p = s.people.merge(req.ids, req.primary)
     if p is None:
         raise HTTPException(status_code=404, detail="no such people")
+    _retitle_later(background, s, p["person_id"])
     return _person_public(p, request)
 
 

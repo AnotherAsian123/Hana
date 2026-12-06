@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Iterable, Optional
 
 from .antibot import Fetcher
@@ -17,8 +18,9 @@ from .db import Database
 from .httpclient import HttpClient
 from .images import ImageStore
 from .merge import merge_results
-from .models import CanonicalId, ProviderResult, RawRecord, Verdict, has_cjk
-from .people import PeopleService, split_aliases
+from .models import CanonicalId, ProviderResult, RawRecord, Verdict, has_cjk, tidy_name
+from .people import PeopleService, name_key, split_aliases
+from .romaji import fix_cast_names
 from .providers import get_provider_class
 from .translate import Translator
 from .versions import extract, suffix_label
@@ -158,19 +160,52 @@ class Scraper:
                 g["en"] = tr.normalize_genre(g["en"])
         merged.genres = _dedupe_genres(merged.genres, tcfg.genre_blocklist)
 
+        # people
+        if tcfg.names:
+            for p in merged.people:
+                if not has_cjk(p.get("name")):
+                    if not p.get("name_en"):
+                        p["name_en"] = p.get("name")
+                    continue
+                # always romanize the Japanese name ourselves: it is the
+                # cross-check for provider English names (JavBus /en/ gave
+                # 本庄鈴 as "Honjo Nakatani Rin") and groups credits in a release
+                en = await tr.translate(p["name"], "ja", "name", hint=p.get("reading"))
+                if en:
+                    p["romaji_llm"] = en
+                if p.get("name_en") and not has_cjk(p["name_en"]) and not p.get("name_en_llm"):
+                    continue
+                if en:
+                    p["name_en"] = en
+                    p["name_en_llm"] = True
+                else:
+                    pending = True
+        merged.people = _dedupe_people(merged.people)
+
+        # cast names as Hana shows them: the translator keeps them verbatim,
+        # and provider English titles get misspellings corrected
+        cast = self._cast_names(merged.people)
+        glossary = [en for _, en in cast]
+
+        def with_names(ja: str) -> str:
+            for name_ja, en in cast:
+                if name_ja and en and len(name_ja) >= 2:
+                    ja = ja.replace(name_ja, f" {en} ")
+            return re.sub(r" {2,}", " ", ja).strip()
+
         # title / overview
         if tcfg.titles:
             if merged.title_en and not has_cjk(merged.title_en):
                 extra["title_en"] = merged.title_en
             elif merged.title_original:
-                en = await tr.translate(merged.title_original, merged.title_lang or "ja", "title")
+                en = await tr.translate(with_names(merged.title_original), merged.title_lang or "ja", "title")
                 if en:
                     extra["title_en"] = en
                 elif has_cjk(merged.title_original):
                     pending = True
         if tcfg.overviews and merged.overview_original and not (
                 merged.overview_en and not has_cjk(merged.overview_en)):
-            en = await tr.translate(merged.overview_original, "ja", "overview")
+            en = await tr.translate(with_names(merged.overview_original), "ja", "overview")
             if en:
                 extra["overview_en"] = en
             elif has_cjk(merged.overview_original):
@@ -193,29 +228,28 @@ class Scraper:
                 else:
                     pending = True
 
-        # people
-        if tcfg.names:
-            for p in merged.people:
-                if not has_cjk(p.get("name")):
-                    if not p.get("name_en"):
-                        p["name_en"] = p.get("name")
-                    continue
-                # always romanize the Japanese name ourselves: it is the
-                # cross-check for provider English names (JavBus /en/ gave
-                # 本庄鈴 as "Honjo Nakatani Rin") and groups credits in a release
-                en = await tr.translate(p["name"], "ja", "name", hint=p.get("reading"))
-                if en:
-                    p["romaji_llm"] = en
-                if p.get("name_en") and not has_cjk(p["name_en"]) and not p.get("name_en_llm"):
-                    continue
-                if en:
-                    p["name_en"] = en
-                    p["name_en_llm"] = True
-                else:
-                    pending = True
-        merged.people = _dedupe_people(merged.people)
+        for col in ("title_en", "overview_en"):
+            if extra.get(col):
+                extra[col] = fix_cast_names(extra[col], glossary)
         extra["pending"] = bool(pending and tr.llm_enabled)
         return extra
+
+    def _cast_names(self, people: list[dict]) -> list[tuple[Optional[str], str]]:
+        """(Japanese credit, English name Hana shows) for each actor. A known
+        person's chosen main name wins over this release's romanization."""
+        out = []
+        for p in people:
+            if (p.get("role") or "actor") != "actor":
+                continue
+            ja = p.get("name") if has_cjk(p.get("name")) else None
+            en = p.get("name_en") if p.get("name_en") and not has_cjk(p.get("name_en")) else None
+            key = name_key(p.get("name") or "")
+            pid = self.db.person_by_key(key) if key else None
+            known = (self.db.get_person(pid) or {}).get("name_en") if pid else None
+            en = tidy_name(known or en)
+            if en and not has_cjk(en):
+                out.append((ja, en))
+        return out
 
     async def retranslate(self, release_id: str) -> Optional[dict]:
         """Re-run translation for a stored release from its raw provider

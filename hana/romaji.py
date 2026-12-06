@@ -125,3 +125,47 @@ def looks_like_romaji(word: str) -> bool:
     """Is ``word`` a plausible Hepburn spelling (``Onosaka`` yes, ``Itchy`` no)?"""
     w = _fold(word)
     return bool(w) and bool(_ROMAJI_WORD.match(w))
+
+
+def _lev(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _close(a: str, b: str) -> bool:
+    a, b = _fold(a), _fold(b)
+    if a == b:
+        return True
+    return _lev(a, b) <= (1 if min(len(a), len(b)) <= 5 else 2)
+
+
+_WORD_PAIR = re.compile(r"\b([A-Z][A-Za-zÀ-ɏ']+)\s+([A-Z][A-Za-zÀ-ɏ']+)\b")
+
+
+def fix_cast_names(text: Optional[str], names: list[str]) -> Optional[str]:
+    """Spell cast names in English text the way Hana names the actress.
+
+    Titles from providers or the LLM often garble a name ("Yuka Onosaka" for
+    Onosaka Yuika) or flip its order. A two-word name is rewritten when one
+    word matches exactly and the other is a near-miss, in either order."""
+    if not text:
+        return text
+    for name in names:
+        parts = (name or "").split()
+        if len(parts) != 2 or not all(len(p) >= 3 for p in parts):
+            continue
+        a, b = parts
+
+        def repl(m: re.Match) -> str:
+            x, y = m.group(1), m.group(2)
+            for p, q in ((a, b), (b, a)):
+                if (_fold(x) == _fold(p) and _close(y, q)) or (_fold(y) == _fold(q) and _close(x, p)):
+                    return name
+            return m.group(0)
+        text = _WORD_PAIR.sub(repl, text)
+    return text

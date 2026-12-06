@@ -1039,6 +1039,34 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(s.db.get_person(p["person_id"])["name_en"], "Miyagi Rie")
         run(s.close())
 
+    def test_titles_use_her_name(self):
+        """PFES-094: ThePornDB's English title said "Yuka Onosaka"; the LLM is
+        handed her name in Latin letters, and English text is corrected to
+        the name Hana shows (the user chose family-first "Onosaka Yuika")."""
+        sent = []
+        s = self._scraper(answers={"新作": "New Work", "小野坂ゆいか": "Yuika Onosaka"})
+        s._providers = [self._provider({"PFES-094": [
+            {"name": "小野坂ゆいか", "role": "actor", "_provider": "javbus"}]})]
+        run(s.scrape("PFES-094"))
+        pid = s.db.release_people("PFES-094")[0]["person_id"]
+        s.people.set_primary(pid, None, "Onosaka Yuika")
+        s.db.update_fields("PFES-094", title_en="A Man Can Never Say No! Yuka Onosaka, The Sister",
+                           overview_en=None)
+        with s.db._tx() as c:
+            c.execute("UPDATE releases SET title_orig = ?, overview_orig = ? WHERE id = ?",
+                      ("男なら絶対断れない！ お姉さん 小野坂ゆいか", "向かいの部屋のお姉さん 小野坂ゆいか", "PFES-094"))
+        orig = s.translator._chat
+
+        async def spy(instr, body, max_tokens=None):
+            sent.append(body)
+            return await orig(instr, body, max_tokens=max_tokens)
+        s.translator._chat = spy
+        run(s.retranslate("PFES-094"))
+        rec = s.db.get_release("PFES-094")
+        self.assertEqual(rec["title_en"], "A Man Can Never Say No! Onosaka Yuika, The Sister")
+        self.assertTrue(any("Onosaka Yuika" in b and "小野坂ゆいか" not in b for b in sent), sent)
+        run(s.close())
+
     def test_start_085_two_credits_one_person(self):
         """JavBus credits 本庄鈴（中谷凛）, ThePornDB credits Suzu Honjo:
         previously two cast members ("Honjo Nakatani Rin" + "Suzu Honjo")."""
